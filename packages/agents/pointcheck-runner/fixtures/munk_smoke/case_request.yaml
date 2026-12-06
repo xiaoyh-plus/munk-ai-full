@@ -1,0 +1,19 @@
+case:
+  case_id: "001"
+  title: 进入显示设置并确认亮度条目
+  intent: 从系统设置首页走到显示相关设置页，确认页面上能看到亮度条目
+  preconditions:
+    - 设备已解锁，USB 调试已授权
+  expected:
+    - 屏幕上能看到“亮度”条目
+  procedure:
+    - 打开系统设置
+    - 进入显示相关设置页
+  post_action: []
+  runner_goal: 停在显示相关设置页，让“亮度”条目出现在屏幕上
+  is_core_case: false
+  budget:
+    max_steps: 3
+    max_seconds: 180
+  start_state:
+    mode: reset

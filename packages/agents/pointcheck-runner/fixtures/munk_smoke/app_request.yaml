@@ -1,0 +1,8 @@
+profile:
+  app_id: android-settings
+  app_name: 系统设置
+  platform: android
+  android:
+    package_name: com.android.settings
+introduction_markdown: |
+  系统设置应用。点检冒烟用，只读：进入显示相关设置页，不改动任何开关。

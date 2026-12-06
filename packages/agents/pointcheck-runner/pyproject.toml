@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "munk-pointcheck-runner"
+version = "0.1.0"
+description = "Android pointcheck runner runtime (one plan per table row, local text grounding, judge-side bypass verdict)"
+requires-python = ">=3.10"
+dependencies = [
+  "munk-runner-agent-api>=0.1.0",
+  "munk-shared-api>=0.1.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0.0"]
+
+# 有意不声明 [project.entry-points."munk.runner.runtimes"]：
+# 两个 runner runtime 并存且调用侧不传 runtime_name 时，resolve_runner_runtime_factory()
+# 会抛 RunnerRuntimeConflictError（packages/agents/runner-agent-api/src/munk/running/runtime.py）。
+# 挂载由 scripts/serve_munk_api.py 替换模块全局 list_runner_runtime_factories() 完成，上游 0 行改动。
+
+[tool.uv.sources]
+munk-runner-agent-api = { path = "../runner-agent-api", editable = true }
+munk-shared-api = { path = "../../shared/shared-api", editable = true }
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+pointcheck = ["fixtures/*.csv", "fixtures/*.json"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

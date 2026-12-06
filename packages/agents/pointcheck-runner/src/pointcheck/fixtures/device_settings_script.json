@@ -1,0 +1,7 @@
+[
+  {
+    "note": "首页 -> 显示和亮度（真机零 token 执行链验证）",
+    "match": "点检项：显示页能看到亮度",
+    "response": "{\"steps\":[{\"id\":\"s1\",\"action\":\"tap\",\"find\":\"显示和亮度\",\"description\":\"点左侧栏的显示和亮度\"}],\"page_signature\":[\"亮度\"]}"
+  }
+]
