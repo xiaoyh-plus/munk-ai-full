@@ -10,7 +10,7 @@ from munk.device import resolve_device_runtime_factory
 from munk.execution.models import CaseExecutionRequest
 from munk.network.proxy import resolve_proxy_config
 from munk.paths import export_adb_env
-from munk.running import RunnerRequest, RunnerRuntimeContext, apply_runtime_overrides
+from munk.running import RunnerRequest, RunnerRuntimeContext, apply_case_budget, apply_runtime_overrides
 from munk.services.errors import SetupExecutionError, StartStateError
 from munk.services.events import RunEventSink
 from munk.services.ios import IOSDeviceBridgeDiagnosticsContext
@@ -256,7 +256,8 @@ def build_run_start_params(
         app_target=request.app_target,
         device_ref=request.device_ref,
     )
-    return replace(params, runtime=apply_runtime_overrides(params.runtime, request.runtime_overrides))
+    params = replace(params, runtime=apply_runtime_overrides(params.runtime, request.runtime_overrides))
+    return replace(params, runtime=apply_case_budget(params.runtime, request.case))
 
 
 def _truncate_context_prepare_error_message(message: str) -> str:

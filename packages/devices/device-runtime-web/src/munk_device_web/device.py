@@ -13,7 +13,6 @@ from munk.app import AppTarget
 from munk.device import CurrentAppState, RuntimeLogEntry, RuntimeLogLevel
 from munk.perception import ObservationTree
 from munk.perception.image import BgrImage
-from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports]
 
 from .thread_affinity import ThreadAffinityGate
 
@@ -307,6 +306,9 @@ class WebDevice:
     def _ensure_browser(self) -> None:
         if self._browser is not None:
             return
+        # Imported here so that non-web runs do not require playwright at module import time.
+        from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports]
+
         manager = sync_playwright()
         playwright = manager.start()
         browser_type_name = self._app_target.launch_context.get("browser", "chromium").strip().lower() or "chromium"

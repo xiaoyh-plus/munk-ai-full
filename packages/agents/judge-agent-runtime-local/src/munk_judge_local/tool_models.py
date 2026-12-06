@@ -19,12 +19,14 @@ from .models import JudgeEvidencePack, JudgeScreenshotRef
 
 _STEP_INDEX_PATTERN = re.compile(r"step[_-]?0*(\d+)")
 
+DEFAULT_JUDGE_TOOL_BUDGET = 2
+
 
 @dataclass
 class JudgeRunDeps:
     evidence_pack: JudgeEvidencePack
     vl_max_side: int = DEFAULT_VL_MAX_SIDE
-    tool_budget: int = 2
+    tool_budget: int = DEFAULT_JUDGE_TOOL_BUDGET
     tool_calls: list[str] = field(default_factory=list)
 
     def evidence_by_id(self) -> dict[str, JudgeEvidence]:

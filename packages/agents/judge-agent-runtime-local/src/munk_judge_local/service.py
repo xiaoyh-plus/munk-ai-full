@@ -19,10 +19,17 @@ from .errors import OperationCancelledError
 from .evidence_builder import build_evidence_pack
 from .models import JudgeEvidencePack
 from .rules import apply_hard_rule_gate
+from .tool_models import DEFAULT_JUDGE_TOOL_BUDGET
 
 
 class JudgeAgentLike(Protocol):
     def judge(self, evidence_pack: JudgeEvidencePack) -> JudgeAgentOutput: ...
+
+
+def _resolve_judge_tool_budget(config: Any) -> int:
+    judge = getattr(getattr(config, "agents", None), "judge", None)
+    tool_budget = getattr(judge, "tool_budget", None)
+    return DEFAULT_JUDGE_TOOL_BUDGET if tool_budget is None else int(tool_budget)
 
 
 class JudgeRuntimeService:
@@ -34,6 +41,7 @@ class JudgeRuntimeService:
         self._judge_agent = PydanticAiJudgeAgent(
             model=model,
             output_strategy=resolve_output_strategy(judge_config),
+            tool_budget=_resolve_judge_tool_budget(resolved_config.config),
         )
 
     def judge(

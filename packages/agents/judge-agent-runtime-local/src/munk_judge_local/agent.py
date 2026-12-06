@@ -27,7 +27,7 @@ from .evidence_builder import MAX_PRIMARY_EVIDENCE
 from .image_payloads import load_screenshot_binary_image
 from .models import JudgeEvidencePack
 from .step_projection import build_recent_step_summaries
-from .tool_models import JudgeRunDeps
+from .tool_models import DEFAULT_JUDGE_TOOL_BUDGET, JudgeRunDeps
 from .tools import register_judge_tools
 from .tree_excerpt import (
     MAX_PRIMARY_EXCERPT_CHARS,
@@ -63,8 +63,10 @@ class PydanticAiJudgeAgent:
         max_tokens: int = MUNK_CODE_DEFAULTS.judge.max_tokens,
         temperature: float = MUNK_CODE_DEFAULTS.judge.temperature,
         vl_max_side: int = DEFAULT_VL_MAX_SIDE,
+        tool_budget: int = DEFAULT_JUDGE_TOOL_BUDGET,
     ) -> None:
         self._vl_max_side = vl_max_side
+        self._tool_budget = tool_budget
         self.last_prompt = ""
         self.last_prompt_diagnostics: dict[str, object] = {}
         self.last_tool_calls: list[str] = []
@@ -80,11 +82,16 @@ class PydanticAiJudgeAgent:
                 "max_tokens": max_tokens,
             },
         )
-        register_judge_tools(self._agent)
+        if self._tool_budget > 0:
+            register_judge_tools(self._agent)
 
     def judge(self, evidence_pack: JudgeEvidencePack) -> JudgeAgentOutput:
         vl_max_side = getattr(self, "_vl_max_side", DEFAULT_VL_MAX_SIDE)
-        deps = JudgeRunDeps(evidence_pack=evidence_pack, vl_max_side=vl_max_side)
+        deps = JudgeRunDeps(
+            evidence_pack=evidence_pack,
+            vl_max_side=vl_max_side,
+            tool_budget=self._tool_budget,
+        )
         user_prompt = self._build_user_prompt(evidence_pack)
         self.last_prompt = self._build_prompt(evidence_pack)
         self.last_prompt_diagnostics = build_prompt_size_diagnostics(self.last_prompt)

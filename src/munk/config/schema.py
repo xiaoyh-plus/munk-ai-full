@@ -42,6 +42,7 @@ class AgentModelConfig(BaseModel):
     provider: LLMProviderKind | None = None
     openai_compatible: OpenAICompatibleSection | None = None
     gemini: GeminiSection | None = None
+    tool_budget: int | None = None
 
 
 class AgentOpenAICompatibleConfig(AgentModelConfig):
