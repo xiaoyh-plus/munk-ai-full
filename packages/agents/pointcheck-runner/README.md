@@ -7,39 +7,91 @@
 只写进 `pointcheck_local_report.json` 和 `decision_trace.jsonl` 供下次迭代对比，
 `PointcheckRunnerRuntime` 返回的 `status` 是**执行状态**，不是点检结论。
 
-## 怎么用
+## 现在怎么实验这套系统（2026-12-07 现状）
+
+下面三条路都从仓库根目录起（`munk-ai-full/`），命令里的路径都是相对仓库根的。
+所有 Python 命令统一带 `PYTHONIOENCODING=utf-8`（Windows 控制台默认 GBK，中文子进程输出会崩）。
+
+### 0. 一次性前置（换机器才需要重复）
 
 ```powershell
-# 1. 起 Munk 的 Local API + web-ui，并把我们的执行器挂上（上游 0 行改动）
+# 只读自检：缺必需项会 FAIL 并非零退出
+$env:PYTHONIOENCODING = "utf-8"
+powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scripts\check_env.ps1
+
+# 先看计划再建环境（venv 落在仓库根 .venv，可整套删掉重来）
+powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scripts\setup.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scripts\setup.ps1
+
+# 浏览器那条路的页面是静态产物，且 dist 被上游 gitignore 了，所以要自己建一次
+# 跳过这步不报错，只是 http://127.0.0.1:16888/ 返回 503 的 JSON（需要 Node ≥ 20）
+cd apps\web-ui ; npm install ; npm run build ; cd ..\..
+```
+
+分级前置条件与换机器已知约束在 [`ENVIRONMENT.md`](ENVIRONMENT.md)。
+
+### A. 主路径：走 Munk 自己的 web-ui（交付要演示的就是这条）
+
+```powershell
+# A1. 起 Munk 的 Local API + web-ui，并把我们的执行器挂上（上游 0 行改动）
+$env:PYTHONIOENCODING = "utf-8"
 python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
-
-# 2. 把一张点检表推成 Munk 的 plan（页面里就能像官方用例一样选中跑）
-python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py --table <表.csv> --package com.android.settings
-
-# 3. 浏览器开 http://127.0.0.1:16888/ 跑 case，看结论/证据/产物
 ```
 
-省掉**规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求）：
+启动日志里必须有这两行，否则挂载没生效：`sys.path entries added: N (repo=…munk-ai-full)` 和
+`MUNK_RUNNER=pointcheck：执行器=pointcheck（官方 local 本次不暴露）`。想整份退回官方执行器做对照，
+在起服务之前 `$env:MUNK_RUNNER = "local"`。
 
 ```powershell
-$env:MUNK_POINTCHECK_PROVIDER = "script"
+# A2. 另开一个终端，把一张点检表推成它的 plan（表没有就先用模板）
+python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
+  --csv packages/agents/pointcheck-runner/tables/settings.csv `
+  --app-id android-settings --package com.android.settings --create-app
 ```
 
-注意这只关掉我们的规划通道。Munk 的 judge 仍无条件跑，一行照样 ~3.6K token（实测 3,655），
-那个开关不在本包里，在 `agents.judge.tool_budget` 和它自己的模型配置里。
+打印里的 plan id 形如 `plan_20261206190221_5a683478`。**这条路的表、plan、run 产物都落在
+`%LOCALAPPDATA%\MunkAI\` 下（它自己的 work root），不在仓库里**，仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。
 
-离线回归（71 条，不需要手机、不需要 key）：
+3. 浏览器开 `http://127.0.0.1:16888/`：先在设置页把模型通道填好（base_url / model / api_key，
+   落 `%LOCALAPPDATA%\MunkAI\config\config.yaml`，不进仓库）；然后选中这个 app 的 plan，**只跑一行 case**。
+   跑完看三处：结论（它的 judge 出的 `passed / failed / incomplete`）、证据面板（judge 引用的屏幕文字）、
+   产物图集（截图必须落 `screenshots/raw` 才会出现在这里）。
+
+4. 想省掉**我们规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求），
+   在 A1 起服务之前设 `$env:MUNK_POINTCHECK_PROVIDER = "script"`。
+   注意这只关我们的通道：Munk 的 judge 仍无条件跑，一行照样 ~3.6K token（实测 3,655）。
+   judge 那个开关在它自己的配置里（`agents.judge.tool_budget`），不在本包。
+
+### B. 命令行单行：同一套执行链的对照，跑法与 A 一致但不经 HTTP
 
 ```powershell
+python packages/agents/pointcheck-runner/scripts/run_case.py --app-id android-settings --plan-id smoke --case-id 001
+```
+
+这条路的 plan 读的是 `<repo>/.munk/assets/plans/android-settings/smoke.json`（**和 A 那条不是同一个存储**）。
+本机有这份文件但它在 gitignore 里，换机器时得用 `fixtures/munk_smoke/{app,case}_request.yaml` 按 Munk 自己的
+app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由我们自己发，适合反复验证执行环。
+
+### C. 完全不接手机、不花额度：整表离线回归
+
+```powershell
+# 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
+$env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
+python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P5/P6/P7 还在不在，10 项
 cd packages/agents/pointcheck-runner
-python -m unittest discover -s tests -t tests
+python -m unittest discover -s tests -t tests        # 71 条
 ```
 
-上游两处补丁（P6 预算生效、P7 judge 读屏轮数）的回归检查，同样零模型调用：
+C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
 
-```powershell
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py
-```
+### 读结果时的四条边界
+
+1. **一次只跑一行**，不要点整表 plan：judge 无条件跑，行数直接乘额度。
+2. **落点是 WLAN 页的行不要走公网通道**——那一屏可见文字里有十几个周边 Wi-Fi 名。演示优先用显示/声音那几行。
+3. **结论以它的 judge 为准**，我们的本地判定只是旁路（写 `pointcheck_local_report.json` 和
+   `decision_trace.jsonl`，后者只有最后 20 行且按整行 JSON 解析），用来对比两次跑的分歧。
+4. **对不上先改那一行，不是改代码**：判定严格按表里原文，表写得含糊就判得含糊，把匹配到的文字摊在报告里让你看到依据。
 
 ## 目录
 

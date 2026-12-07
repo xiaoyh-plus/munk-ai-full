@@ -1,7 +1,7 @@
 # 运行环境前置条件
 
 点检工具链 = munk 源码（基线 v0.34.1）+ 本项目脚本。下表描述"能跑起来需要一台什么样的机器"，与具体是哪台电脑无关。
-换电脑时：拷源码 → 跑 `check_env` → 跑 `setup` → `munk serve`。虚拟环境不可跨机器复制，必须重建。
+换电脑时：拷源码 → 跑 `check_env` → 跑 `setup` → `npm run build`（`apps/web-ui`，要浏览器页面的话）→ `python packages/agents/pointcheck-runner/scripts/serve_munk_api.py`。虚拟环境不可跨机器复制，必须重建。分步实验流程见包内 `README.md` 的"现在怎么实验这套系统"。
 
 ## 前置条件
 
