@@ -73,9 +73,26 @@ python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
    跑完看三处：结论（它的 judge 出的 `passed / failed / incomplete`）、证据面板（judge 引用的屏幕文字）、
    产物图集（截图必须落 `screenshots/raw` 才会出现在这里）。
 
+   ⚠️ **v0.34.1 的这两个按钮现在都点不动，原因是上游缺陷，不是我们的挂载**（详情在仓库根 `LOCAL_PATCHES.md` 的 U6/U7）：
+   - **Run Plan** 必挂：约 95 ms 报 `phase: Field required`，run 目录只落 `plan.json`，**不烧 token**。
+   - **Run Case**（用例详情页）按钮永久置灰：那个页面用 `platform=all` 查设备，本机没有 iOS 工具链，接口整片 500，下拉框是空的。
+   今天可用的单行入口是命令行 `POST /v1/run/case`（见下面 A4），Plan 页本身能正常打开、看得到 `TB335FC (android)`。
+
 4. 设了 `MUNK_POINTCHECK_PROVIDER=script` 就**省掉我们规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求）。
    注意这只关我们的通道：Munk 的 judge 仍无条件跑，一行照样 ~3.6K token（实测 3,655）。
    judge 那个开关在它自己的配置里（`agents.judge.tool_budget`），不在本包。
+
+```powershell
+# A4. 今天可用的单行入口：直接 POST /v1/run/case（wait=true 是默认，同步跑完才返回）
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:16888/v1/run/case" `
+  -ContentType "application/json" `
+  -Body '{"app_id":"android-settings","plan_id":"plan_20261206190221_5a683478","case_id":"001","package":"com.android.settings"}' |
+  ConvertTo-Json -Depth 10
+```
+
+`plan_id` 用 A2 打印出来的那个（本机的 `plan_20261206190221_5a683478` 里只有一行 `001`）；路由与请求体字段见
+`src/munk/adapters/local_api/operation_routes.py:127` 和 `src/munk/adapters/shared/machine_requests.py:55`。
+这条走的是和 web-ui 完全同一个 service、同一套产物目录，只是绕开了 U6/U7 那两个坏按钮。
 
 ### B. 命令行单行：同一套执行链的对照，跑法与 A 一致但不经 HTTP
 

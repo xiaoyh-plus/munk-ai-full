@@ -52,3 +52,25 @@ bash scripts/setup.sh
 - **许可证**：`License.txt` 为 Apache-2.0；`pyproject.toml` 里的 AGPLv3 classifier 是上游元数据笔误，不构成许可障碍。
 - **控制台编码**：Windows 默认 GBK，脚本内已强制 UTF-8；手工跑 CLI 出现编码报错时设 `PYTHONIOENCODING=utf-8`。
 - **公司 LLM 网关**：若要求自定义签名头，先试配置里的 `extra_headers`；仅当签名值是静态串时可用，HMAC/时间戳类签名需要上游支持。
+
+### 换机器后能不能接着做（2026-12-08）
+
+**能，但要清楚进度分两半**：代码和知识在仓里，运行态和凭证不在。
+
+| 东西 | 在新机器上的来源 |
+|---|---|
+| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、71 条测试） | 在仓里，clone 就有 |
+| 上游 P1–P7 补丁 + U1–U7 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据） | 在仓里 |
+| `apps/web-ui` 前端源码与 `package-lock.json` | 在仓里 |
+| Python 虚拟环境 `.venv` | **不在**——跑 `setup.ps1`（先 `-DryRun`）重建 |
+| `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; npm run build` |
+| 模型通道（base_url / model / api_key）与 `local.agents.judge.tool_budget: 0`，在 `%LOCALAPPDATA%\MunkAI\config\config.yaml` | **不在**，也不该进仓——新机器要手填一次 |
+| A2 导入出来的 plan（`%LOCALAPPDATA%\MunkAI\assets\plans\android-settings\plan_*.json`） | **不在**——重跑 A2 即可，但会得到一个**新的 plan_id** |
+| 历史 run 与产物（`%LOCALAPPDATA%\MunkAI\runs\*`） | **不在**——只能当留档，新机器不复现 |
+| Route B 用的 `<repo>/.munk/assets/plans/android-settings/smoke.json` 和它的日志/截图 | **不在**（gitignore）——要么按 fixtures 重建，要么直接走 Route A |
+| `MUNK_ADB_PATH` 指向的 adb | **不在**——每台机器各自指一次 |
+| 设备授权（`unauthorized` → 手机上点允许） | **不在**——新机器的 adb 是新的客户端，必须重新授权 |
+
+10 分钟顺序：clone（**别加 `--depth 1`**）→ `checkout pointcheck-local` → `setup.ps1` → 填 config.yaml →
+`npm install && npm run build` → `check_env.ps1` → 起服务（带 `MUNK_ADB_PATH` / `MUNK_POINTCHECK_PROVIDER`）→
+A2 导入并记下新 plan_id → A4 单行 POST。真机那一步之前，先跑 Route C 的离线回归确认代码是好的。

@@ -124,7 +124,7 @@ git format-patch v0.34.1 -o patches/
 
 ## 上游缺陷（不改上游，由我们的 launcher 兜住）
 
-以下五条都是 2026-12-06/07 真机跑 `run case` 与挂我们自己的 runtime 时实测出来的。U1 已改为上游根治（见 P6），U2/U3 由 `packages/agents/pointcheck-runner/scripts/run_case.py` 与 `packages/agents/pointcheck-runner/src/pointcheck/backend.py` 承担。
+以下七条都是 2026-12-06/07/08 真机跑 `run case`、`run plan` 与挂我们自己的 runtime 时实测出来的。U1 已改为上游根治（见 P6），U2/U3 由 `packages/agents/pointcheck-runner/scripts/run_case.py` 与 `packages/agents/pointcheck-runner/src/pointcheck/backend.py` 承担。
 
 ### U1 `case.budget` 没有任何执行消费者
 
@@ -161,6 +161,32 @@ git format-patch v0.34.1 -o patches/
 - 实测：新建 App 走 `app_routes.py` → `persist_knowledge_on_create` → `build_app_knowledge_index`（`src/munk/services/app_assets/service.py:111` 无条件执行），本机没有随包的 embedding 模型目录，接口返回 422。
 - 后果：**不只是我们**——web-ui 的"新建 App"按钮同样点不动。我们的绕过办法是导入器直接写 `AppRegistry`/`AppProfile`（`packages/agents/pointcheck-runner/scripts/import_table_to_plan.py:ensure_app`），不经接口。
 - 交付时要说明：要么补上模型目录，要么先用导入脚本建 App。换基线时的判定方法：grep `persist_knowledge_on_create`，看是否已有开关或降级路径。
+
+### U6 v0.34.1 的 `run plan` 必挂：progress payload 缺 `phase`
+
+- 实测（2026-12-08，本机 web-ui 点 Run Plan）：操作 `op_20261207184423_d6150c70` 约 **95 毫秒**就失败了，`error_code: runtime_error`，
+  `error_message: invalid progress payload for operation kind 'run_plan' against 'RunPlanProgressPayload': phase: Field required`。
+  那次 run 目录（`%LOCALAPPDATA%\MunkAI\runs\plan_run_20261208_024423_551202_267764dc`）**只有 `plan.json`**——没有 sub_run、没有截图、judge 没启动，所以**没有烧任何 token**。
+- 断链位置（全是上游，我们一行没改）：
+  - `src/munk/services/plan_execution_service.py:123/134/156` 用 `update_progress(total_cases=…, completed_cases=…, current_case_id=…, last_case_id=…)` 上报进度；
+  - `src/munk/services/operations/tracker.py:168-174` 把它交给 `normalize_operation_progress_payload("run_plan", …)`；
+  - `src/munk/services/operations/payload_normalization.py:89-100` 在无 `parent_operation_id` 时选中 `RunPlanProgressPayload`；
+  - `src/munk/services/running/operation_payload_models.py:129-136` 的 `phase: str` 是**必填**，而上面那四个字段一个都不在模型里 → 校验失败。
+- 关键证据：上游自己的构造器 `operation_payload_builders.py:85-104`（`build_run_plan_progress_payload`）**是有 `phase` 形参的**，但 `plan_execution_service` 这条路径没有走它，而是直接 kwargs 上调。所以这是"构造器与调用点脱节"，不是模型写错。
+- 我们的兜法：**目前没有兜**。`run plan` 这条入口在 v0.34.1 上是坏的，与点检无关，任何人都跑不通。
+  可行方案（按侵入性排序，尚未实施，等他定）：
+  - 方案一：在我们的 launcher 里给 `PlanExecutionService._update_operation_progress` 打 monkey-patch，缺 `phase` 时补 `phase="running"`。0 上游行改动，和 runner 挂载同一手法。
+  - 方案二：改上游那三行 kwargs，走 `build_run_plan_progress_payload(phase=…, …)`——需要登记新 patch，基线漂移时要复核。
+  - 方案三：不修，交付时只用单条 case 入口（`POST /v1/run/case` 或 Route B 的 `run_case.py`），并在文档写明 Run Plan 按钮当前不可用。
+- 换基线时的判定方法：grep `plan_execution_service.py` 里 `_update_operation_progress(` 的实参，看是否已出现 `phase=`。
+
+### U7 `/v1/devices?platform=all` 在 Windows 上整片 500，前端多个页因此空白
+
+- 实测：`GET /v1/devices`（不带 platform）返回 500；`GET /v1/devices?platform=android` 返回 `ok:true` 且能列出 `TB335FC (android)`。
+- 原因：`src/munk/adapters/shared/device_queries.py:29-33` 的无 platform 分支会**遍历所有已注册设备工厂**，其中 iOS 工厂在 Windows 上会去起一个不存在的工具，异常没有被隔离，直接把整个请求带崩（和 U4 是同一类"一处失败全表失败"）。
+- 前端影响面：`apps/web-ui/src/features/tests/pages/CaseDetailPage.vue:47` 用 `useDevicesQuery('all')` 填设备下拉框 → 下拉框空 → **Run Case 按钮永久置灰**；`home`、`runs`、`schedules` 三页同样用 `'all'`，所以设备计数/筛选也拿不到数据。Plan 页正常，因为它按 android 查。
+- 当前可用绕法（不改代码）：请求时显式带 `platform=android`；页面上选 Android 而不是"全部"。
+- 待选修法（尚未实施）：① 上游侧在 `device_queries.py` 的循环里 per-factory try/except；② 前端把 `'all'` 改成当前平台的明确值，需要 `npm run build` 重打 `dist`。
 
 ## 我们的代码在仓库里的位置（2026-12-07 迁入）
 
