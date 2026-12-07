@@ -10,8 +10,12 @@
 | 基线 tag | `v0.34.1` |
 | 基线 commit | `142a678ad8df8822b13a92e5a2a89da6c7244cb3` |
 | 本地分支 | `pointcheck-local` |
-| 获取方式 | `git clone --depth 1 --branch v0.34.1 https://ghfast.top/https://github.com/chaxiu/munk-ai.git` |
+| 获取方式 | `git clone --branch v0.34.1 https://ghfast.top/https://github.com/chaxiu/munk-ai.git` |
 | 内容校验 | 全部文件的 git blob SHA-1 与 `api.github.com` 直接取到的文件树逐一比对，无差异 |
+
+> **这份 clone 当初是用 `--depth 1` 取的，是个错误**，别再照抄：浅克隆推不到 GitHub（`remote unpack failed`）。
+> 只读不改的机器上深不深无所谓，但只要要往 GitHub 推，就取全量（上游全量约 36 MB、36 个提交，很轻），
+> 或者事后 `git fetch --unshallow`。详见 `packages/agents/pointcheck-runner/ENVIRONMENT.md` 的"换机器时的已知约束"。
 
 基线之上的 `main` 只多 2 个提交，差异主体是把整个工程挪进 `munk-test/` 子目录的重命名，文件内容不变。所以本文档与代码中的路径一律**不带** `munk-test/` 前缀。
 

@@ -1,5 +1,10 @@
 # Munk AI
 
+> **本仓库的 `pointcheck-local` 分支是二次开发分支**，里面多了一个子项目：
+> [`packages/agents/pointcheck-runner/`](packages/agents/pointcheck-runner/README.md) —— 把 Android 点检表跑成 Munk 的 case，
+> 复用 Munk 自己的 web-ui 做入口和报告。要接手这件事，直接读那份 README 的"现在怎么实验这套系统"，
+> 换机器前置条件看同目录 `ENVIRONMENT.md`，上游补丁与已知缺陷（含两个点不动的按钮）看仓库根 `LOCAL_PATCHES.md`。
+
 Local-first, self-improving AI testing engine across Android, iOS, and Web.
 
 It brings visual understanding, structured planning, real-device execution, and knowledge accumulation into one validation loop.

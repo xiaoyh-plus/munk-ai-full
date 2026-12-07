@@ -19,6 +19,30 @@
 $env:PYTHONIOENCODING = "utf-8"
 ```
 
+### 交接五条（换电脑 / 新会话接手时，先读这段）
+
+1. **现状一句话**：一条真机 case 已经完整跑通并出结论（2026-12-07，Munk judge `passed`，judge 烧 3,655 token），
+   执行链整体住在仓库 `packages/agents/pointcheck-runner/`。**但 web-ui 的 Run Plan / Run Case 两个按钮都点不动**，
+   原因是上游缺陷 U6/U7（不是我们挂载坏了），今天的单行入口是 `POST /v1/run/case`（见 A4）。
+2. **读的三份，按顺序**：本节（三条路和全部命令）→ 同目录 `ENVIRONMENT.md` 的"换机器时的已知约束"和"换机器后能不能接着做"
+   → 仓库根 `LOCAL_PATCHES.md`（P1–P7 补丁、U1–U7 缺陷，每条带 file:line 证据）。
+   **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1` 的自检结果为准。
+3. **不在仓里、必须问人的三样**：① 模型通道（我们这台实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
+   以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的 SSH 公钥
+   重新加到 GitHub 才推得动；③ `%LOCALAPPDATA%\MunkAI\config\config.yaml` 里的 `local.agents.judge.tool_budget: 0`
+   是**为省额度设的，不是选定的默认值**，正式用要回上游的 2。
+4. **他定过、不要自己改主意的规矩**：一次只跑一行，绝不点整表；落点是 WLAN 屏的行不走公网通道；
+   判定严格按表里原文，对不上先改那一行而不是改代码；最终结论归 Munk 的 judge，我们的本地判定只是旁路；
+   **不许为了省 token 做降级或多余操作**；任何上游改动都要登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
+   能用离线回归（Route C）验掉的事，不要花钱发模型请求。
+5. **还悬着的决定，摆给他选，别替他定**：
+   - U6（run plan 必挂）改不改：我们 launcher 里 monkey-patch / 改上游那三行 kwargs / 不修只用单行入口；
+   - U7（`platform=all` 设备接口 500）改哪侧：上游 per-factory try/except，还是前端把 `'all'` 换成明确平台并 `npm run build`；
+   - 入口列已废弃，但 `src/pointcheck/munk_runtime.py:320` 那条 `launch_entry` 还要不要留；
+   - `apps/web-ui/package-lock.json`（7,376 行，是我生成的 npm 锁，仓库原本是 pnpm）留不留；
+   - `src/pointcheck/config.example.json` 里引用了一个内网交接文档的 id，公网仓要不要脱敏；
+   - 根 `README.md` 顶部指向我们这段，是长期留还是交付前撤掉。
+
 ### 0. 一次性前置（换机器才需要重复）
 
 ```powershell
