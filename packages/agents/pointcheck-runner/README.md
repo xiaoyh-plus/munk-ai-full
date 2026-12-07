@@ -42,12 +42,21 @@ cd apps\web-ui ; npm install ; npm run build ; cd ..\..
 ```powershell
 # A1. 起 Munk 的 Local API + web-ui，并把我们的执行器挂上（上游 0 行改动）
 $env:PYTHONIOENCODING = "utf-8"
+$env:MUNK_ADB_PATH = (cmd /c where adb).Split("`n")[0]   # 见下面"为什么要设这个"
 python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
 ```
 
+**为什么要设 `MUNK_ADB_PATH`**：Munk 自己的设备发现读的是 `resolve_runtime_layout().adb_path`，开发态布局下它
+指向仓库内 `android-adb/windows/platform-tools/adb.exe`（我们没带这份平台工具，`src/munk/runtime_distribution/resolver.py`）。
+不设的话 `/v1/devices?platform=android` 直接 500（`[WinError 2] 系统找不到指定的文件`，实测）。
+注意这只影响**它**的设备列表——我们执行链的走位用的是 PATH 上的 adb，不设也能跑。
+
 启动日志里必须有这两行，否则挂载没生效：`sys.path entries added: N (repo=…munk-ai-full)` 和
 `MUNK_RUNNER=pointcheck：执行器=pointcheck（官方 local 本次不暴露）`。想整份退回官方执行器做对照，
-在起服务之前 `$env:MUNK_RUNNER = "local"`。
+在起服务之前 `$env:MUNK_RUNNER = "local"`。想省掉我们规划那一发，起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`。
+
+另一个页面坑：设备页**选 Android，别选"全部"**。选全部时它会枚举所有平台的发现工厂，本机没有 iOS 工具链，
+整个接口返回 `device_discovery_failed`（`src/munk/adapters/shared/device_queries.py` 的无 platform 分支）。
 
 ```powershell
 # A2. 另开一个终端，把一张点检表推成它的 plan（表没有就先用模板）
@@ -64,8 +73,7 @@ python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
    跑完看三处：结论（它的 judge 出的 `passed / failed / incomplete`）、证据面板（judge 引用的屏幕文字）、
    产物图集（截图必须落 `screenshots/raw` 才会出现在这里）。
 
-4. 想省掉**我们规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求），
-   在 A1 起服务之前设 `$env:MUNK_POINTCHECK_PROVIDER = "script"`。
+4. 设了 `MUNK_POINTCHECK_PROVIDER=script` 就**省掉我们规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求）。
    注意这只关我们的通道：Munk 的 judge 仍无条件跑，一行照样 ~3.6K token（实测 3,655）。
    judge 那个开关在它自己的配置里（`agents.judge.tool_budget`），不在本包。
 

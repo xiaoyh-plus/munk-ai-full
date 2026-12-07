@@ -12,7 +12,7 @@
 | PyPI 可达 | 必需 | 直连或镜像（`PIP_INDEX_URL`） | 第三方依赖装不上 |
 | munk 源码 | 必需 | 基线 v0.34.1，含 26 个 munk 项目 | `munk-*` 在 PyPI 上不存在，只能从源码可编辑安装 |
 | LLM 端点 + 配置 | 必需 | OpenAI 兼容端点可达；`config.yaml` 有 base_url / model / api_key | 计划、执行、判定全部不可用 |
-| adb + 已授权设备 | 条件必需 | platform-tools（上游钉 37.0.0）；手机开 USB 调试并授权 | 只影响真机链路；离线判定点评测不需要 |
+| adb + 已授权设备 | 条件必需 | platform-tools（上游钉 37.0.0）；手机开 USB 调试并授权 | 只影响真机链路；离线判定点评测不需要。**另外两件事**：① Munk 自己的设备列表找的是仓库内 `android-adb/<os>/platform-tools/adb`，本机没有这份平台工具，起服务前要 `MUNK_ADB_PATH` 指到真 adb（`cmd /c where adb`），否则 `/v1/devices?platform=android` 报 `[WinError 2]`；我们的执行链用 PATH 上的 adb，不受这条影响。② `adb devices` 显示 `unauthorized` 时必须先在设备上点"允许 USB 调试"，页面设备列表会是空的 |
 | Node + npm | 可选 | Node ≥ 20 | 只影响浏览器里的 web-ui 报告页；对应路由返回 503，API 与判定不受影响 |
 | iOS / Xcode | 不需要 | — | 只做 Android 点检 |
 | uv / pnpm | 不需要 | — | 上游用它们打独立运行时包，源码开发用 pip + npm 足够 |
