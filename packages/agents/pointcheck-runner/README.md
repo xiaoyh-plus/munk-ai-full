@@ -10,7 +10,14 @@
 ## 现在怎么实验这套系统（2026-12-07 现状）
 
 下面三条路都从仓库根目录起（`munk-ai-full/`），命令里的路径都是相对仓库根的。
-所有 Python 命令统一带 `PYTHONIOENCODING=utf-8`（Windows 控制台默认 GBK，中文子进程输出会崩）。
+**先激活虚拟环境**：`python` 必须指仓库 `.venv` 里那个解释器，系统 PATH 上的 Python 没装 Munk 的依赖，
+不激活就直接 `ModuleNotFoundError: No module named 'fastapi'`（本机实测）。
+所有命令统一带 `PYTHONIOENCODING=utf-8`（Windows 控制台默认 GBK，中文子进程输出会崩）。
+
+```powershell
+.\.venv\Scripts\Activate.ps1        # 每个新终端都要来一次，激活后 python 就是 .venv 的
+$env:PYTHONIOENCODING = "utf-8"
+```
 
 ### 0. 一次性前置（换机器才需要重复）
 
