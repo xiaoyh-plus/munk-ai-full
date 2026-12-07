@@ -47,6 +47,7 @@ bash scripts/setup.sh
 ## 换机器时的已知约束
 
 - **源码获取**：国内直连 `git clone` 会中断，用 `https://ghfast.top/` 前缀；基线与补丁登记在 `munk-ai-full/LOCAL_PATCHES.md`。
+- **不要用 `--depth 1` 取源码**：浅克隆往 GitHub 新仓推会被拒（`remote unpack failed: index-pack failed` + `did not receive expected object <上游父提交>`），而且报错里那个 sha 不会告诉你是浅的问题。已经浅克隆了就 `git fetch --unshallow <上游地址>` 补全（上游全量历史 ~36 MB、36 个提交，很轻）。
 - **补丁是否还需要**：换基线后先核对 `LOCAL_PATCHES.md` 的 P1（Windows 关闭崩溃）、P2（judge runtime 注册冲突）、P3（录屏桥阻塞 serve），可能在新基线已不存在。
 - **许可证**：`License.txt` 为 Apache-2.0；`pyproject.toml` 里的 AGPLv3 classifier 是上游元数据笔误，不构成许可障碍。
 - **控制台编码**：Windows 默认 GBK，脚本内已强制 UTF-8；手工跑 CLI 出现编码报错时设 `PYTHONIOENCODING=utf-8`。
