@@ -109,7 +109,7 @@ git format-patch v0.34.1 -o patches/
 - **落位事故的实测记录（2026-12-06）**：上面这行第一次是插在 `class JudgeRuntimeService` 体内的，`def judge()` 因此变成嵌套函数，真机 run 报 `'JudgeRuntimeService' object has no attribute 'judge'`。现该helper 在类定义之前（模块级）。换基线重新打补丁时，务必 `python -c "import ast;..."` 或直接断言 `"judge" in vars(JudgeRuntimeService)`，别只看 diff。
   - `src/munk/config/schema.py:41` `AgentModelConfig` 增 `tool_budget: int | None = None`
 - 症状/动机：上一条真机 run 的 judge 转录是 2 请求 2 响应：13,007 + 13,615 input，`cached_input_tokens` 全 0（百炼没有给回前缀缓存）。多出来的那一轮只新增 608 token 内容（tool 返回 1,587 字符），代价是把整段 prompt 连同一张 74,581 字节、与 runner 同一 sha256 的截图重发一遍——13,615 ≈ 单行 33,753 的 **40%**。judge 占单行 79%，这是唯一能把单价本身压下来的改动。
-- 改动：给 judge 一个"读工具轮数"开关，`0` 表示只出一次模型请求。默认仍是 2，上游行为不变。我们的生效配置在 `C:\Users\xiaoyh\AppData\Local\MunkAI\config\config.yaml` 的 `local.agents.judge.tool_budget: 0`（放 local 层，避免随 shared 层同步出去）。judge 首轮 prompt 已含 `[PRIMARY_EVIDENCE]` 摘要与终点截图，短行不需要再读一次。
+- 改动：给 judge 一个"读工具轮数"开关，`0` 表示只出一次模型请求。默认仍是 2，上游行为不变。我们的生效配置在 `%LOCALAPPDATA%\MunkAI\config\config.yaml` 的 `local.agents.judge.tool_budget: 0`（放 local 层，避免随 shared 层同步出去）。judge 首轮 prompt 已含 `[PRIMARY_EVIDENCE]` 摘要与终点截图，短行不需要再读一次。
 - 代价（未测）：关掉后 judge 无法补读 `read_step_screen`/`read_step_screenshot`，复杂行的 inconclusive 比例可能上升。开回 2 只改一行配置。
 - 换基线时的判定方法：`grep -rn "DEFAULT_JUDGE_TOOL_BUDGET" packages/agents/judge-agent-runtime-local`；若上游已把 tool_budget 放进 judge 配置段则本条作废。
 
