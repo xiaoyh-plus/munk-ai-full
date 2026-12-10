@@ -90,6 +90,7 @@ export const zhCN = {
     booted: '已启动',
     notBooted: '未启动',
     capabilityUnknown: '暂无稳定能力摘要',
+    discoveryFailed: '{platform} 没有出现在列表里：该平台的设备发现失败（{reason}）',
     filters: {
       all: '全部',
       android: 'Android',

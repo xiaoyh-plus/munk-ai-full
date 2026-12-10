@@ -18,8 +18,14 @@ class DeviceDescriptorData(BaseModel):
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
+class DeviceDiscoveryFailureData(BaseModel):
+    runtime: str
+    message: str
+
+
 class DeviceListData(BaseModel):
     items: list[DeviceDescriptorData] = Field(default_factory=list)
+    discovery_failures: list[DeviceDiscoveryFailureData] = Field(default_factory=list)
 
 
 class DeviceStateData(BaseModel):

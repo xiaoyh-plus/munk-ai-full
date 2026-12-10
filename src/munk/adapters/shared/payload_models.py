@@ -17,6 +17,7 @@ from munk.adapters.shared.payload_models_catalog import (
 )
 from munk.adapters.shared.payload_models_device import (
     DeviceDescriptorData,
+    DeviceDiscoveryFailureData,
     DeviceInstallData,
     DeviceInstallRequest,
     DeviceListData,
@@ -60,6 +61,7 @@ __all__ = [
     "CaseSearchItemData",
     "DashboardSummaryData",
     "DeviceDescriptorData",
+    "DeviceDiscoveryFailureData",
     "DeviceInstallData",
     "DeviceInstallRequest",
     "DeviceListData",

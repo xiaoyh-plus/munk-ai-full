@@ -7,15 +7,15 @@ import AppBadge from '@/shared/components/AppBadge.vue'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppEmptyState from '@/shared/components/AppEmptyState.vue'
 import { LocalApiClientError } from '@/shared/api/client'
-import type { DeviceDescriptor } from '@/shared/api/recording'
+import type { DeviceDescriptor, DeviceDiscoveryFailure } from '@/shared/api/recording'
 import { translateErrorCode } from '@/shared/i18n/errorMessages'
-import { useDevicesQuery } from '@/features/devices/queries/useDevicesQuery'
+import { useDeviceDiscoveryQuery } from '@/features/devices/queries/useDeviceDiscoveryQuery'
 
 const { t } = useI18n()
 
 const selectedPlatform = ref('all')
 const bootedOnly = ref(false)
-const devicesQuery = useDevicesQuery(selectedPlatform)
+const devicesQuery = useDeviceDiscoveryQuery(selectedPlatform)
 
 function bootSortRank(device: DeviceDescriptor): number {
   if (device.is_booted === true) {
@@ -28,7 +28,7 @@ function bootSortRank(device: DeviceDescriptor): number {
 }
 
 const devices = computed(() => {
-  const items = [...(devicesQuery.data.value ?? [])].sort((left, right) => {
+  const items = [...(devicesQuery.data.value?.devices ?? [])].sort((left, right) => {
     const rankDelta = bootSortRank(left) - bootSortRank(right)
     if (rankDelta !== 0) {
       return rankDelta
@@ -60,6 +60,21 @@ const platformOptions = computed(() => [
   { value: 'ios', label: t('devices.filters.ios') },
   { value: 'web', label: t('devices.filters.web') },
 ])
+
+const platformLabels: Record<string, string> = {
+  android: t('devices.filters.android'),
+  ios: t('devices.filters.ios'),
+  web: t('devices.filters.web'),
+}
+
+const discoveryFailures = computed<DeviceDiscoveryFailure[]>(() => devicesQuery.data.value?.failures ?? [])
+
+function discoveryFailureText(failure: DeviceDiscoveryFailure): string {
+  return t('devices.discoveryFailed', {
+    platform: platformLabels[failure.runtime] ?? failure.runtime,
+    reason: failure.message,
+  })
+}
 
 function toneForAvailability(value: string): 'neutral' | 'success' | 'error' | 'warning' {
   if (value === 'available') {
@@ -124,6 +139,14 @@ function capabilitySummary(device: DeviceDescriptor): string {
           {{ t('common.refresh') }}
         </button>
       </div>
+    </AppCard>
+
+    <AppCard v-if="discoveryFailures.length > 0">
+      <ul class="grid gap-2">
+        <li v-for="failure in discoveryFailures" :key="failure.runtime" class="text-sm leading-6 text-text-secondary">
+          {{ discoveryFailureText(failure) }}
+        </li>
+      </ul>
     </AppCard>
 
     <AppCard v-if="devicesQuery.isFetching.value">

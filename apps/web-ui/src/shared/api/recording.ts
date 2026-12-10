@@ -292,8 +292,27 @@ export async function getRecordingSession(recordingId: string): Promise<Recordin
   }
 }
 
-export async function listDevices(platform?: string): Promise<DeviceDescriptor[]> {
-  const data = await unwrapData<{ data: { items?: Array<Partial<DeviceDescriptor>> } }>(
+export interface DeviceDiscoveryFailure {
+  runtime: string
+  message: string
+}
+
+export interface DeviceDiscoveryResult {
+  devices: DeviceDescriptor[]
+  failures: DeviceDiscoveryFailure[]
+}
+
+/**
+ * Device list plus the runtimes that could not be enumerated. A platform whose device runtime is
+ * broken is reported here instead of failing the whole request, so callers can say why it is absent.
+ */
+export async function listDeviceDiscovery(platform?: string): Promise<DeviceDiscoveryResult> {
+  const data = await unwrapData<{
+    data: {
+      items?: Array<Partial<DeviceDescriptor>>
+      discovery_failures?: Array<Partial<DeviceDiscoveryFailure>>
+    }
+  }>(
     client.GET('/v1/devices' as never, {
       params: {
         query: {
@@ -302,7 +321,15 @@ export async function listDevices(platform?: string): Promise<DeviceDescriptor[]
       }
     } as never) as never
   )
-  return (data.items ?? []).map(normalizeDeviceDescriptor)
+  return {
+    devices: (data.items ?? []).map(normalizeDeviceDescriptor),
+    failures: (data.discovery_failures ?? [])
+      .filter((failure): failure is DeviceDiscoveryFailure => Boolean(failure.runtime) && Boolean(failure.message))
+  }
+}
+
+export async function listDevices(platform?: string): Promise<DeviceDescriptor[]> {
+  return (await listDeviceDiscovery(platform)).devices
 }
 
 export async function observeTapEvent(

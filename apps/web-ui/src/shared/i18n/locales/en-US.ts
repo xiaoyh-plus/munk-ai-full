@@ -90,6 +90,7 @@ export const enUS = {
     booted: 'Booted',
     notBooted: 'Not booted',
     capabilityUnknown: 'No stable capability summary yet',
+    discoveryFailed: '{platform} is missing from this list: its device discovery failed ({reason})',
     filters: {
       all: 'All',
       android: 'Android',

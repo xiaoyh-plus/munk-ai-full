@@ -26,18 +26,24 @@ const devicesState = ref([
   },
 ])
 
-vi.mock('../queries/useDevicesQuery', () => ({
-  useDevicesQuery: (platform: { value: string }) => ({
-    data: computed(() => devicesState.value.filter((item) => platform.value === 'all' || item.platform === platform.value)),
+const discoveryFailures = ref<Array<{ runtime: string, message: string }>>([])
+
+vi.mock('../queries/useDeviceDiscoveryQuery', () => ({
+  useDeviceDiscoveryQuery: (platform: { value: string }) => ({
+    data: computed(() => ({
+      devices: devicesState.value.filter((item) => platform.value === 'all' || item.platform === platform.value),
+      failures: discoveryFailures.value,
+    })),
     isFetching: ref(false),
     error: ref(null),
-    refetch: async () => ({ data: devicesState.value }),
+    refetch: async () => ({ data: { devices: devicesState.value, failures: discoveryFailures.value } }),
   }),
 }))
 
 describe('DevicesPage', () => {
   beforeEach(() => {
     setLocale('en-US')
+    discoveryFailures.value = []
     devicesState.value = [
       {
         platform: 'ios',
@@ -93,5 +99,21 @@ describe('DevicesPage', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('No devices available')
+  })
+
+  it('explains why a platform is missing from the list', async () => {
+    discoveryFailures.value = [{ runtime: 'ios', message: 'ios device bridge build output missing' }]
+
+    const wrapper = mount(DevicesPage, {
+      global: {
+        plugins: [i18n],
+        stubs: ['RouterLink'],
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('iOS is missing from this list')
+    expect(wrapper.text()).toContain('ios device bridge build output missing')
   })
 })
