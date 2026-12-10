@@ -37,6 +37,28 @@ def register_runner_runtime() -> str:
     return f"MUNK_RUNNER=pointcheck：执行器={munk_runtime.RUNTIME_ID}（官方 local 本次不暴露）"
 
 
+def suppress_knowledge_post_action() -> str:
+    """暂时关掉"行不 passed 就自动追 knowledge_post_action 子操作"（上游缺陷 U8）。
+
+    上游没有配置开关：`post_run_child_operations.py:132` 直接在模块里按名字调
+    `should_trigger_knowledge_post_action`，所以换掉这个模块全局就够了，上游 0 行改动。
+    它是**成本开关，不是能力开关**：判定、产物、judge 结论都在它之前写完，砍掉只影响
+    "失败行自动长出知识卡片"这一条；要恢复设 MUNK_KNOWLEDGE_POST_ACTION=1 重启即可
+    （恢复前得先补 nomic-embed-text-v1.5，否则卡片写不出来）。
+    """
+    if (os.environ.get("MUNK_KNOWLEDGE_POST_ACTION") or "").strip().lower() in {"1", "true", "yes"}:
+        return "MUNK_KNOWLEDGE_POST_ACTION=1：保留 knowledge_post_action 自动追加"
+    _bootstrap.bootstrap_repo_paths()
+    import munk.services.running.post_run_child_operations as hooks
+    from munk.execution.models import CaseExecutionResult
+
+    def should_trigger_knowledge_post_action(result: CaseExecutionResult) -> bool:
+        return False
+
+    hooks.should_trigger_knowledge_post_action = should_trigger_knowledge_post_action
+    return "已关闭：非 passed 行不再自动追加 knowledge_post_action 子操作"
+
+
 def align_child_operation_home() -> str:
     """把 MUNK_HOME 钉成 profile 根，让 API 派生的子进程和父进程看同一棵数据树（U9 的根因）。
 
@@ -57,6 +79,34 @@ def align_child_operation_home() -> str:
     return f"子操作根目录已对齐：MUNK_HOME={os.environ[ENV_MUNK_HOME]}（父进程本来就用这一根）"
 
 
+def suppress_optimize_post_action() -> str:
+    """暂时关掉"judge 说该优化就自动追 optimize_case 子操作"（U9 的成本半边）。
+
+    上游没有开关：`OptimizeCasePolicy.should_trigger`（`services/optimization/policy.py:14-29`）
+    只看 judge 写的 `needs_optimization` 和几个 signal，judge 一置真就追。封点在
+    `post_run_child_operations.py:28` 按名字调的那个模块全局，和 P11 同一手法，上游 0 行改动。
+    开回来设 `MUNK_OPTIMIZE_POST_ACTION=1` 重启——上面那条根目录对齐已经把"子进程找不到 plan"
+    修掉了，所以开回来它是**真能跑通**的，也就是真会开始按每条失败行烧一发模型请求。
+    """
+    if (os.environ.get("MUNK_OPTIMIZE_POST_ACTION") or "").strip().lower() in {"1", "true", "yes"}:
+        return "MUNK_OPTIMIZE_POST_ACTION=1：保留 optimize_case 自动追加"
+    _bootstrap.bootstrap_repo_paths()
+    import munk.services.running.post_run_child_operations as hooks
+    from munk.execution.models import CaseExecutionResult, PlanExecutionRequest
+    from munk.services.operations.service import OperationTracker
+
+    def _run_optimize_child_if_needed(
+        *,
+        parent_tracker: OperationTracker,
+        request: PlanExecutionRequest,
+        result: CaseExecutionResult,
+    ) -> None:
+        return None
+
+    hooks._run_optimize_child_if_needed = _run_optimize_child_if_needed
+    return "已关闭：judge 建议优化也不再自动追加 optimize_case 子操作"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -66,7 +116,9 @@ def main() -> int:
     added = _bootstrap.bootstrap_repo_paths()
     print(f"sys.path entries added: {len(added)} (repo={_bootstrap.repo_root()})")
     print(register_runner_runtime())
+    print(suppress_knowledge_post_action())
     print(align_child_operation_home())
+    print(suppress_optimize_post_action())
 
     import uvicorn
 
