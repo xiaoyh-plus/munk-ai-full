@@ -117,14 +117,105 @@ git format-patch v0.34.1 -o patches/
 - 代价（未测）：关掉后 judge 无法补读 `read_step_screen`/`read_step_screenshot`，复杂行的 inconclusive 比例可能上升。开回 2 只改一行配置。
 - 换基线时的判定方法：`grep -rn "DEFAULT_JUDGE_TOOL_BUDGET" packages/agents/judge-agent-runtime-local`；若上游已把 tool_budget 放进 judge 配置段则本条作废。
 
+### P8 Case 详情页的设备下拉改按当前 app 的平台查（U7 的前端绕法，已回退）
+
+- 状态：**已回退**（2026-12-09）。P9 落地并接上真机后，实测 `'all'` 这条路本身就能把设备填进下拉框（见下面"回退后的验证"），绕法不再需要，`CaseDetailPage.vue` 已 `git checkout HEAD --` 还原并重打 dist。记录保留，是因为换基线或 P9 被上游改掉时这仍是同一个坑的处置历史。
+- 位置：`apps/web-ui/src/features/tests/pages/CaseDetailPage.vue` —— 原 `:47` 的 `useDevicesQuery('all')` 删除，声明移到 `:92`（紧跟 `selectedAppDetail`，因为要用 app 详情的平台）
+- 症状/动机：见 U7。`'all'` 在 `useDevicesQuery.ts:11` 映射成 `listDevices(undefined)` → `GET /v1/devices` 不带 platform → 本机缺 `sidecars/ios-device-bridge/dist/app.js`，iOS 工厂异常未隔离，整片 500 → 下拉框只剩"选择设备" → `runDisabled` 的 `!selectedDeviceRef.value` 永真 → **Run Case 永久置灰**。
+- 改动：`const devicesQuery = useDevicesQuery(computed(() => selectedAppDetail.value?.profile.platform ?? 'all'))`，与 `PlanDetailPage.vue:43` 的既有写法一致，不给 composable 加新参数、不改 `useDevicesQuery`。改完 `npm run build` 重打 `apps/web-ui/dist`（1.0s，服务不用重启）。
+- 影响面：只影响 Case 详情页。`HomePage.vue:23`、`RunsPage.vue:37`、`RunDetailPage.vue:42`、`SchedulesPage.vue:45` 仍写死 `'all'`——在 P9 之前那四页照旧 500，P9 之后由接口侧兜住。另外 app 详情返回前的那一帧仍会先发一次不带 platform 的 `/v1/devices` 再由 `platform=android` 覆盖，Plan 页是同一个行为，不是本条引入的。
+- 验证（本机，零模型调用）：浏览器实测网络序列 `GET /v1/devices [500]` → `GET /v1/devices?platform=android [200]`；下拉框出现 `M9200 (android)`，选中后 Run Case 从 disabled 变为可点。`npx vitest run src/features/tests/__tests__/CaseDetailPage.spec.ts` → 6 passed。真机单行的实际 token 仍未测。
+- 回退后的验证（2026-12-09，接上 PAX A960，零模型调用）：还原后 `npx vitest run src/features/tests/__tests__/CaseDetailPage.spec.ts` → 6 passed，`npm run build` → 954ms；浏览器进 case 001 详情页，网络里只有 `GET /v1/devices [200]`（不再需要 `platform=android`），下拉框出现 `A960 (android)`，选中后 **Run Case 由 disabled 变为可点**。**没有点它**（原因见"环境前置条件"里的设备侧观测通道）。
+- 换基线时的判定方法：`grep -n "useDevicesQuery" apps/web-ui/src/features/tests/pages/CaseDetailPage.vue`；若上游已在 `src/munk/adapters/shared/device_queries.py` 的工厂循环里做 per-factory try/except（U7 根治），或该页本身已改成按平台查，则本条作废。
+
+### P9 设备发现按工厂做故障隔离（U7 的根治）
+
+- 状态：已改（2026-12-09，本机回归脚本 + 重启服务后的浏览器实测；**没插设备，所以 items 为空是环境不是补丁**）
+- 位置：`src/munk/adapters/shared/device_queries.py`（无 platform 的那条分支）、`src/munk/adapters/shared/payload_models_device.py`（`DeviceListData` 加字段）、`src/munk/adapters/shared/payload_models.py`（再导出）
+- 动机：见 U7。首页/运行记录/运行详情/定时任务/设备五处要么写死 `'all'` 要么以"全部"为默认标签页，只要机器缺任一平台的工具链，整片设备接口 500，健康的平台也一个都看不见。P8 只能救一个页面，且救不了"默认全部"的设备页。
+- 改动：把无 platform 的循环抽成 `discover_devices()`，逐工厂 `try/except Exception`；失败的工厂记一条 `DeviceDiscoveryFailureData(runtime, message)` 并 `_logger.warning`，成功的照常 `extend` 后统一排序。`list_devices_payload(None)` 把失败列表放进 `data.discovery_failures`。显式带 platform 的路径**语义不变**：仍是单工厂、失败仍抛（要 iOS 就该看见 iOS 为什么没有）。`list_discovered_devices()` 保持原签名，所以 `count_connected_devices()` 与 `device_control.py:114` 的设备解析不受影响。
+- 为什么不是"降级成一条 unavailable 设备"：那样它会出现在下拉里、能被选中，然后 run 报一个和真因无关的错。改成 items 只放真设备 + failures 显式列出，接口不撒谎。代价是 web-ui 当时不读 `discovery_failures`，页面上只看到"当前没有可用设备"而看不到原因（这条已由 P10 补上）。
+- 影响面：只影响不带 platform 的整片发现。新增响应字段对两个 MCP handler（`tool_handlers.py:89`、`device_tool_handlers.py:78`）和 openapi-fetch 前端都向后兼容（`normalizeDeviceDescriptor` 只挑已知字段，多余字段忽略）。**动了上游 Python，必须重启 `serve_munk_api.py` 才生效。**
+- 验证（本机，零模型调用）：`verify_upstream_patches.py` 新增 4 条断言（坏工厂不连坐 / 失败被报告 / 显式平台路径不变 / 字段进序列化）全 PASS，原有 10 条不变；重启后 `GET /v1/devices` → 200 且 `discovery_failures:[{runtime:"ios",…}]`，`?platform=android` → 200；浏览器实测首页、运行记录、定时任务、设备四页的 `/v1/devices` 全部 200（此前是 500）。
+- 换基线时的判定方法：`grep -n "def discover_devices" src/munk/adapters/shared/device_queries.py`；若上游的无 platform 分支已自带 per-factory try/except 则本条作废，但上游未必有 `discovery_failures` 这个响应字段，届时确认失败平台是"被吞"还是"被报告"。
+
+### P10 设备页把发现失败的平台显示出来（P9 的前端半边）
+
+- 状态：已改（2026-12-09，vitest + type-check + 浏览器实测）
+- 位置：`apps/web-ui/src/shared/api/recording.ts:295-332`（新增 `DeviceDiscoveryFailure`/`DeviceDiscoveryResult`/`listDeviceDiscovery`，`listDevices` 改成薄封装）、新文件 `apps/web-ui/src/features/devices/queries/useDeviceDiscoveryQuery.ts`、`apps/web-ui/src/features/devices/pages/DevicesPage.vue:12/18/70-79/144-150`、`src/shared/i18n/locales/{zh-CN,en-US}.ts` 各加一个 `devices.discoveryFailed`、`src/features/devices/__tests__/DevicesPage.spec.ts`（改 mock + 1 条新用例）
+- 症状/动机：P9 之后接口把失败原因放进 `data.discovery_failures`，但前端不读它，设备页只显示"当前没有可用设备"，用户分不清"没插设备"和"iOS 工具链缺失"。
+- 改动：设备页换用 `useDeviceDiscoveryQuery`（queryKey 用 `['devices','discovery',platform]`，与 `useDevicesQuery` 的 `['devices','list',platform]` 分开，避免两种数据形状撞同一个缓存键）；`failures.length > 0` 时在工具栏下方渲染一条提示，平台名走既有的 `devices.filters.*` 文案，原因直接用上游原文。其余页面继续用 `useDevicesQuery`，返回形状没变。
+- 为什么不动 `apps/web-ui/openapi/local-api.json`：那份快照是上游提交的、描述未打补丁的后端，为多出的一个可选字段重生成会把无关漂移一起扫进 diff。`listDevices` 本来就用内联类型而非 `components['schemas']`，新字段沿用同一写法，`npm run check:local-api-types` 不受影响。
+- 影响面：只有设备页换成新查询；`listDevices` 行为逐字不变，所以其它 8 处 `useDevicesQuery` 调用方（首页、运行记录、运行详情、定时任务、schedule 详情、run plans、plan 详情、case 详情）与它们的 spec 都不动。文案 zh/en 成对加，缺一个就会渲染出 key（实测中文环境显示正常）。
+- 验证（本机，零模型调用）：`npx vitest run src/features/devices/__tests__/DevicesPage.spec.ts` → 3 passed（含新用例）；`npm run type-check` → rc=0；`npm run build` → 914ms；浏览器实测设备页显示"iOS 没有出现在列表里：该平台的设备发现失败（ios device bridge build output missing: …）"，切到 iOS 标签页则是原有的错误态、显示同一句原因。**注意浏览器缓存**：改完 dist 直接刷新 `/devices` 跑的还是旧 bundle（实测加载了 `index-Boo7OWny.js` 而不是新构建的 `index-4sNWBoNF.js`），要强刷或加个查询参数再看。
+- 未修的：其它页面的下拉框仍不会解释"为什么少了一个平台"，只在设备页显示。全量 `npx vitest run` 有 2 个**先前就存在**的失败（`RunDetailPage > renders timeline and evidence preview`、`PlanDetailPage > creates a case…`，断言的是 `Context Prepare · Completed` 这类文案分隔符）——我在 `/tmp` 拉了个 HEAD 的 worktree 复跑，同样失败，与 P9/P10 无关，worktree 已删。
+- 换基线时的判定方法：`grep -n "discovery_failures" apps/web-ui/src/shared/api/recording.ts`；若上游设备页已自带同类提示（或 `DeviceListData` 的字段名变了），本条作废，注意同步 `useDeviceDiscoveryQuery.ts` 这个新文件是否还要保留。
+
+### P12 optimize 子操作做成开关（默认关）+ 把子进程的存储根对齐回父进程（U9）
+
+- 状态：已改（2026-12-10，0-token 双向验证 + serve 已重启生效；**"打开开关后 optimize 真能跑通"只验到路径解析这一层，没真发那一发请求**）
+- 位置：`packages/agents/pointcheck-runner/scripts/serve_munk_api.py` 新增 `align_child_operation_home()` 和 `suppress_optimize_post_action()`，`main()` 里各加一行 print。**上游 0 行改动**，与 P3/P11 同类。
+- 动机：见 U9。用户 2026-12-10 的决定是"这个功能要留，但先关掉，等 AI 通道稳了再打开"——所以要的是一条**开关**，不是删能力；顺带把 U9 那个"子进程找不到 plan"的根因修掉，否则将来打开开关它还是原样红。
+- 改动一（对齐根目录，无条件生效）：`os.environ.setdefault("MUNK_HOME", str(default_profile_home().resolve()))`。对父进程是**恒等操作**（`user_data.py:9-13` 没设时算出来的就是同一个路径），但子进程走 `cli.py:53` 的 WORKSPACE 分支时会被 `storage_mode.py:60-63` 的 ENV_OVERRIDE 截住，`paths.assets_root()` → `assets_home()` → `munkai_home()/assets` 因此落到 profile 那棵树。
+- 改动二（开关，默认关）：把 `post_run_child_operations._run_optimize_child_if_needed` 这个模块全局换成同签名的 no-op——`run_case_completion_hooks` 在 :28 就是按名字调它的。开回来：`MUNK_OPTIMIZE_POST_ACTION=1` 重启。上游**没有**这个开关（`OptimizeCasePolicy.should_trigger` 只看 judge 写的 `needs_optimization`，见 `policy.py:14-29`）。
+- 影响面：只影响"judge 认为该优化时是否自动追一条 `optimize_case` 子操作"。判定、产物、时间线、页面都在 hooks 之前写完，逐字不变；`_run_knowledge_post_action_if_needed` 那条仍由 P11 单独管，两个开关互不影响。⚠️ **`align_child_operation_home()` 不只作用于 optimize**：任何由 API 派生的 CLI 子进程（例如 `detach=true` 提交的 run）都会跟着落到 profile 根。**副作用**：在这台机器上从 serve 里派生的命令再想用 `<repo>/.munk` 那棵 workspace 树，得显式给 `MUNK_HOME`；直接开终端敲 `munk` 不受影响（serve 的进程环境不外泄）。
+- 验证（本机，零模型调用）：**行为级**——一次性脚本拿今天 006 真实的 `result.json` 走一遍（脚本落在 `/tmp`，跑完即弃，可复现的部分见下一条）：`verdict=failed`、`build_optimize_trigger_candidate` 非空、`OptimizeCasePolicy().should_trigger()` **本应 True**、`should_trigger_knowledge_post_action()` 本应 True（条件全中，说明封得住不是因为"本来就不会触发"）；补丁后 `run_case_completion_hooks()` 调用后 `operations` 分组计数逐字不变（`optimize_case` 2 / `knowledge_post_action` 2 / `run_case` 6）。根目录那条是双向对照：不设 `MUNK_HOME` 时子进程入口算出 `assets_root=/Users/xiaoyh/Desktop/munk-ai-full/.munk/assets` 且 plan `exists=False`（复现 U9 报错），设成 profile 根后 `assets_root=/Users/xiaoyh/Library/Application Support/MunkAI/assets` 且 **plan `exists=True`**。
+- 可复现的检查：`scripts/verify_upstream_patches.py` 新增 `check_post_run_child_switches()` 六条断言（两个开关设 1 时不替换 / 默认态确实换掉了 hooks 模块全局 / 外部显式 `MUNK_HOME` 不被改写 / 钉完 `munkai_home()==default_profile_home()`），全量 → **18 PASS、0 failure**。它验的是"挂对了地方"，不重发真实 result。
+- 生效确认：serve 10:40:30 重启，`/tmp/munk_serve.log` 连打四行（runner 挂载 / post action 关闭 / 根目录对齐 / optimize 关闭），`GET /v1/devices` 200 且两台设备在位。**下一行非 passed 的 run 要顺手复验**：`operations` 里 `optimize_case` 必须仍是 2、详情页不再挂红叉。
+- 换基线时的判定方法：`grep -n "_run_optimize_child_if_needed\|MUNK_HOME" packages/agents/pointcheck-runner/scripts/serve_munk_api.py`；若上游给 optimize 加了配置开关（`local.agents.*` 或请求字段）就把本条的改动二换成官方开关，改动一仍要保留——除非上游让 `launcher.py` 透传父进程 home（查 `grep -n "OPERATION_DB_ENV" src/munk/services/operations/launcher.py` 那几行是否多了 `ENV_MUNK_HOME`）。
+
+### P11 暂时关掉自动追加的 knowledge_post_action 子操作（U8 的成本半边）
+
+- 状态：已改（2026-12-09，模块层 0-token 验证 + serve 重启生效 + **17:32 真机（模拟器）那发失败的 run 已端到端复验，见"验证"条**）
+- 位置：`packages/agents/pointcheck-runner/scripts/serve_munk_api.py` 的 `suppress_knowledge_post_action()`。**上游 0 行改动**，与 P3 同类（都在我们的 serve launcher 里挂）。
+- 动机：见 U8。实测每行只要 verdict≠passed 就多烧 18k–33k，而且崩点在校验自己的输出模型之前，失败信息还和点检无关。
+- 改动：把 `munk.services.running.post_run_child_operations.should_trigger_knowledge_post_action` 这个**模块全局**换成恒返回 False 的同签名函数——`post_run_child_operations.py:132` 就是按这个名字调的，所以换它即封住提交，`should_trigger_knowledge_post_action` 的原件在 `post_run_analysis/trigger.py:20` 一字未动。恢复：`MUNK_KNOWLEDGE_POST_ACTION=1` 重启。
+- 为什么不打 `operation_service`：`operation_service.py:29` 是 `from ... import run_case_completion_hooks`，绑的是它自己的模块全局，换 `post_run_child_operations.run_case_completion_hooks` 打不到已绑引用；换内层这个函数一处就同时覆盖 `operation_service.py:60`（单行）和 `:251`（run plan 的子 case）。
+- 影响面：只砍"失败行自动长出知识卡片"。`_run_optimize_child_if_needed`（`optimize_case` 子操作）**没被动**，那条另有自己的开关（`OptimizeCasePolicy`）。我们自己的 `scripts/run_case.py` 本来就不经过 `run_case_completion_hooks`（全仓只有 `operation_service.py` 两处调用），所以它从来不会触发 post action。
+- 为什么 launcher 进程内打补丁够用：web-ui 的入口是 `POST /v1/run/case` 且 `apps/web-ui/src/features/tests/pages/CaseDetailPage.vue:253-262` 传 `{ wait: false, detach: false }` → 走 `background_operation_supervisor.submit`（同进程后台任务），不是子进程；只有 `detach=true` 才会 `build_submit_argv` 起新进程。旁证：那次 run 的 `run.log` 在 run 结束（16:22:16）之后还继续写进设备轮询日志（16:22:21/31/40、16:34:33 三条），说明 run 的日志 handler 挂在常驻的 serve 进程上。**`munk` CLI 直接 run 是另一个进程，本补丁覆盖不到。**
+- 不影响的：判定链路在它之前已经全部落盘——`pointcheck_local_report.json`、`judge_result.json`、`result.json`、时间线都写完才调 hooks，所以 verdict、产物、页面展示逐字不变。
+- 连带（**修正 U8 的修法选择**）：库里知识卡片保持 0 张（`assets/apps/android-settings/` 只有 `app.yaml` + `introduction.md`，没有 knowledge 构建目录；`operations.sqlite3` 里那 2 条 `knowledge_post_action` 都以失败收口），于是 `loader.py:23-33` 一直走 document-backed 读侧，**不再需要先下 `nomic-embed-text-v1.5`（91 MB）**——U8 的修法 ① 可以挂起。要恢复闭环时先补模型，否则回到"烧完 token 再报缺模型"的原状态。
+- 验证（本机，零模型调用）：拿今天 007 真实的 `result.json` 构造 `CaseExecutionResult`，`verdict=failed`、`artifacts` 含 `result` → 打补丁前 `should_trigger=True`，补丁后 `False`。运行侧：`serve_munk_api.py` 16:52:54 改动、进程 17:32:22 启动（晚于改动），`/private/tmp/munk_serve.log` 第 3 行是"已关闭：非 passed 行不再自动追加 knowledge_post_action 子操作"——**补丁在常驻进程里是活的**。
+- 端到端复验的基线（2026-12-09 17:4x 从 `-readonly` 打开的 `~/Library/Application Support/MunkAI/operations/operations.sqlite3` 读的，`operations` 按 `kind,status` 分组）：`knowledge_post_action|failed|2`、`optimize_case|failed|1`、`run_case|succeeded|4`、`run_case|cancelled|1`。库里那条 `optimize_case|failed|1` 就是 17:32 那发的产物，新增的是它不是 post action。（列名是 `kind` 不是 `operation_type`。）
+- **端到端已复验（2026-12-09 17:32:35，`op_20261209093235_7e000e3c`，模拟器 `emulator-5554` 跑 003）**：这发是真数据不是构造——`status=finished`、`verification_verdict=failed`、`artifacts` 里有 `result`、`token_usage` 3 请求 8,166 token（`qwen3-vl-plus`），也就是**触发条件三条全中**。补丁前同一条链在 16:22 的 007 上会追出 `knowledge_post_action`（U8 实测二），这次库里 post action 仍是 2 行、run 目录下没有 `knowledge/`，而同一次 `run_case_completion_hooks` 里**前面的 `_run_optimize_child_if_needed` 照常追出了 `optimize_case` 子操作**（`op_20261209093309_f2009427`，见 U9）。同一个进程、同一次 hooks 调用，一个没建、一个建了——这才叫封住了那一条而不是整个 hooks。
+- 换基线时的判定方法：`grep -n "should_trigger_knowledge_post_action" src/munk/services/running/post_run_child_operations.py`；若上游加了配置开关（`local.agents.*` 或请求字段），删掉本条改用官方开关。
+
+### P13 上游 `AndroidDevice.info()` 拿不到 serial（`device_ref` 恒为 None）
+
+- 状态：已改（2026-12-09，本机两台上位实测；`packages/devices/**` 之前**漏登记**，今天补上）
+- 位置：`packages/devices/device-runtime-android/src/munk_device_android/device.py:53-58`（`AndroidDevice.info()` 里那一行 `device_ref`）
+- 症状/动机：上游写的是 `device_ref = info.get("serial")`，但 uiautomator2 的 `info` 是设备端 JSON-RPC `deviceInfo()` 的返回（`uiautomator2/base.py:117-118`），键只有 `currentPackageName` / `displayWidth` / `displayHeight` / `productName` / `sdkInt` 这类，**没有 `serial`**。serial 在另外两处：`base.py:121-135` 的 `device_info`（读 `ro.serialno`）和 `__init__.py:439` 的 `Device.serial`。所以 `DeviceInfo.device_ref` 永远是 `None`。
+- 为什么之前没暴露：全仓只有我们自己的 `pointcheck/munk_backend.py:37` 读 `device.info().device_ref`（上游其它 `device_ref` 都取自请求，不取自 info）；而旧版 `open_backend` 拿不到 serial 时**静默回退成"默认设备"**（`AdbBackend(serial="")` → `_adb_prefix` 不加 `-s`）。只接一台时看不出问题，12-09 接上模拟器当天就炸：`op_20261209092907_551e23f5`（003）2.65 s 收口，`judge_reason` = `adb 失败(1) adb: more than one device/emulator`。比报错更坏的是 adb 只有一台在线时的另一种情形：**静默挑一台**，动作和抓取发到别的机器上，判错设备的点检结论比跑不起来更坏。
+- 改动：`device_ref = info.get("serial") or getattr(self._device, "serial", None)`。**保留前一种写法**而不是直接换成 `.serial`，是为了不把 `jsonrpc.deviceInfo()` 已经带 serial 的那些分支/未来版本扔掉；取不到时仍是 None，交由调用方决定（我们那侧是 P13→我们的 serial 守卫，见"我们的 runner 挂载"里的"serial 不许回退"）。
+- 顺序依赖：**必须先于 serial 守卫合入**。只提守卫不提本条，这台机器上每一行都会在准备阶段报"拿不到这台设备的 adb serial"，一行都跑不起来。
+- 设备上留什么：什么都不留。纯读属性，不 push 文件、不改设置、不装 APK。
+- 验证（本机，零模型调用）：`open_backend` 的 `DeviceSerialTests` 两条（`tests/test_offline.py`，一台取到 `emulator-5554`、取不到时抛 `DeviceError`）；真机侧是 12-09 17:32:35 那发模拟器 run 端到端通过（34.6 s、5 帧、判定落盘）。全量 `python tests/test_offline.py` → 75 tests OK。
+- 换基线时的判定方法：`grep -n 'info.get("serial")' packages/devices/device-runtime-android/src/munk_device_android/device.py`；若上游改成读 `device_info["serial"]` 或 `.serial` 则本条作废。
+
+### P14 录屏 sidecar 改由 npm 装的 `fastify-cli` 启动（不再要求 pnpm）
+
+- 状态：已改（2026-12-10，本机模拟器端到端实测）
+- 位置：`packages/agents/pointcheck-runner/scripts/serve_munk_api.py`，`use_npm_recording_bridge()`（封在 `RecordingBridgeManager._build_command` 这个模块级方法上，上游 0 行改动）。上游被改的那段是 `src/munk/services/recording/bridge_manager.py:340-358` 的 dev 分支。
+- 症状/动机：就是 P3 那条"运行期硬编码 `pnpm` 共三处"里的第二处。上游 dev 布局下起桥是 `pnpm --dir sidecars/recording-bridge-local exec fastify start …`，且 `:342` 拿不到 `pnpm` 直接抛 `missing local Node.js or pnpm executable`。这台机器的 Node 是手工放的独立副本，pnpm 装不上（见"Mac 开发机"环境记录），而 sidecar 的依赖本来就能用 npm 解——`sidecars/recording-bridge-local/package.json` 里没有任何 `workspace:` 协议依赖，`pnpm-workspace.yaml` 那三个包互不引用。
+- 改动：`bridge_hooks.shutil_which("node")`（上游同一条取名路径，`:340` + `:426`）与 `self.fastify_cli_path`（`:94-95`，`<cwd>/node_modules/fastify-cli/cli.js`）都在位时，返回 `[node, cli.js, "start", "-l", "warn", "-a", host, "-p", port, "dist/app.js"]`；参数形状、`cwd`、端口协商、`_start_process` 的 env 全不动，只换"谁来 exec"。**distribution 分支原样留给上游**（那条走 bundled node + `standalone_bootstrap.js`，不碰 pnpm 也不碰 npm）。"node 要在 PATH 上"这个前提上游 `:340` 本来就有，所以本条只摘掉 pnpm，没新增要求；另外读 `MUNK_NODE_BIN` 指绝对路径，因为**这台 Mac 的 Node 是手工放的独立副本、不在 PATH**（同 `MUNK_ADB_PATH` 的套路），仓里不写死任何机器相关路径。要退回上游起法设 `MUNK_RECORDING_BRIDGE=upstream`。
+- 为什么 `start_recording_bridge=False` 保留不动：它是"开机不自启"，不是"禁用录屏"——真正点录屏时 `create_bridge_session` 会懒调 `ensure_running()`（`:208`）自己把桥拉起来。留着这个 False 只是为了不让"可选 sidecar 没就绪"在 lifespan 里把整个 Local API 打死（P3 的原始症状），和录屏能不能用无关。
+- 设备上留什么：跑完不留。`@yume-chan/adb-scrcpy` 的 `pushServer` 会把 `server.bin` 推到 `/data/local/tmp/scrcpy-server.jar`（`sidecars/recording-bridge-local/src/config.ts:7`）并在会话 stop 时删掉；实测两轮（进程内 smoke + 真服务 `rec_20261210_171629_833616_4bd4d483`）之后 `emulator-5554` 与 `1180245619` 的 `/data/local/tmp/` 都没有 scrcpy 残留（只有之前 P13 之前就存在的 `u2.jar` 和 `pointcheck_window_dump.xml`）。仓外只多一个录屏产物目录 `~/Library/Application Support/MunkAI/assets/recordings/android-settings/rec_*`。
+- 验证（本机，两层）：
+  - 进程内：`ensure_running()` 用封好的命令起桥 → `is_healthy()` True；`POST /sessions {device_ref: emulator-5554}` 200 → `POST /sessions/smoke-1/start` 200，`hello` = `{codec: 1748121140, deviceName: sdk_gphone64_arm64, width: 1080, height: 2400}`（1748121140 即 `'H264'` fourcc）——这一发同时证明 jar 抓得下来、推得上去、`app_process` 拉得起、MediaCodec 开了流；`DELETE` 204、`shutdown()` 后健康位转 False。
+  - 真服务：带 `MUNK_NODE_BIN` 重启 serve 后，启动横幅多出第 6 行"录屏 sidecar 起法：node + node_modules/fastify-cli/cli.js"；`POST /v1/recordings` → `POST .../begin` 返回 `status=recording`、`latest_frame_seq` 3 秒内从 1 涨到 15；子进程命令行实测为 `~/.local/share/node/v22.23.5/bin/node <repo>/sidecars/recording-bridge-local/node_modules/fastify-cli/cli.js start -l warn -a 127.0.0.1 -p 16900 dist/app.js`，父 pid 就是 serve —— 即"懒启动 + 我们的 exec + 真出帧"整条走通，不经 pnpm。`stop` 200。
+  - 自检：`verify_upstream_patches.py` 的 `check_recording_bridge_launcher()` 五条（开关、命令不再含 pnpm、fastify 参数形状不变、`MUNK_NODE_BIN` 生效、找不到可执行体时退回上游那条报错），全 stub 不碰 node 与设备；全量 25 PASS / 0 failure。
+- 顺带关掉 P3 的"未实测"：P3 里"绕开后是否连带影响实时看屏"当时没验，现已验**能通**（上面真服务那条），录屏不再是绕开的代价。
+- 换基线时的判定方法：`grep -n 'shutil_which("pnpm")' src/munk/services/recording/bridge_manager.py`；若上游 dev 分支已改成直接 `node node_modules/fastify-cli/cli.js`（或官方给了包管理器探测）则本条作废。
+
 ## 运行期依赖（不是源码改动，但换机器必须重建）
 
 实测跑通一条 android case 所需、且**不在 `uv.lock` 的 editable 安装里自动生效**的东西：
 
 1. `pip install onnxruntime==1.23.2 rapidocr>=3.8.1` —— perception engine 构造期硬依赖（`provider.py:34` 的 `_required_path(assets.icon_model_path)` 之前先要 `import onnxruntime`；`ocr.py:17` 缺 rapidocr 直接抛）。版本取自 `packages/shared/perception-sdk-full/pyproject.toml:14-15`。
-2. `detect.onnx`（77 MB）需构建期下载：`python packages/shared/perception-sdk-full/build_helpers.py prepare-icon-model`，落 `src/munk_perception_full/resources/models/detect/detect.onnx`（已 gitignore，`.gitignore:47`）。sha256 与 `config/build/runtime-version.json:29` 的 pin 一致（`29176508…4b24`），本机下载耗时 8m49s。**必须归到编译机下载、随离线包分发**，内网机器拿不到该域名。OCR 三个模型（`resources/vision-core/*.onnx`）随源码入库，无需下载。
+2. `detect.onnx`（77 MB）需构建期下载：`python packages/shared/perception-sdk-full/build_helpers.py prepare-icon-model`，落 `src/munk_perception_full/resources/models/detect/detect.onnx`（已 gitignore，`.gitignore:47`）。sha256 与 `config/build/runtime-version.json:29` 的 pin 一致（`29176508…4b24`），本机下载耗时 8m49s。**必须归到编译机下载、随离线包分发**，内网机器拿不到该域名。**这台 Mac 已补**（2026-12-08：`prepare-icon-model` 13.8s 下完，80,933,212 字节，sha256 `29176508…4b24` 与 pin 一致；`diagnose_assets()` 返回 `ok=True provider=full`，`FullPerceptionProvider` 构造 0.5s 通过——就是原先 context prepare 挂掉的那一步）。OCR 三个模型（`resources/vision-core/*.onnx`）随源码入库，无需下载。
 3. **必须按 `uv.lock` 装，不能只按 pyproject 的 `>=` 下限装。** 本次先用 pip 直接解析，66 个包漂到最新 majors，其中 `pydantic-ai-slim` 1.89.1→2.79.0 删掉了 `Agent(output_retries=...)`（三处调用点：plan/review/runner runtime），表现为 `run failed: Agent.__init__() got an unexpected keyword argument 'output_retries'`。修法是 `pip install -c <由 uv.lock 生成的 constraints> -r <已装且漂移的包清单>`，对齐后 `pip check` 干净。生成好的两份文件在 `packages/agents/pointcheck-runner/env/munk-uv-lock.constraints.txt`（200 条）和同目录 `munk-align-drifted.txt`（36 条）。
 4. 遥测默认关：`config/defaults.py:78-81` 的 `posthog_api_key=None`，门在 `telemetry/service.py:141`；不设 `MUNK_TELEMETRY_POSTHOG_API_KEY` 就不外发。
+5. 要用录屏才需要重建 sidecar 产物（不用则整段跳过，P3 的 False 会让它开机不起，但第一次点录屏仍会因缺产物报错）：`cd sidecars/recording-bridge-local && npm install --registry=https://registry.npmmirror.com`（384 包 / 46s）→ `./node_modules/.bin/tsc`（出 `dist/app.js`）→ `./node_modules/.bin/fetch-scrcpy-server 3.3.3`（出 `node_modules/@yume-chan/fetch-scrcpy-server/server.bin`，90,164 字节）。最后这步**必须显式跑**：`scrcpy_server_binary.ts` 的 `ensureServerBinary` 只做 `fs.access`，`bridge_manager.py:145` 的 pre-flight 只查文件在不在，两处都不会补下载。GitHub release asset 本机可达（302 → `release-assets.githubusercontent.com`，跟随后 206 有真字节），拿不动时才用 `MUNK_SCRCPY_SERVER_BINARY` 手动指路径（`bridge_manager.py:103-105` 与 `config.ts:26-28` 都读它）。
 
 ## 上游缺陷（不改上游，由我们的 launcher 兜住）
 
@@ -146,6 +237,10 @@ git format-patch v0.34.1 -o patches/
 - 后果（**这条已证伪，2026-12-06 换设备复测**）：当时写的是"monkey / am start 会把 `com.android.settings` 重定向到上一条残留页面 `Settings$WifiSettingsActivity`"。实测 `Settings$WifiSettingsActivity` 就是这台平板设置 App 的**双栏首页本身**，不是残留页；`--activity-clear-task` 落点没有错。真正剩下的问题是活动窗口 dump 只含当前窗格，看不到另一栏——那是抓取面（见 U4），不是启动面。
 - 我们的兜法（**2026-12-07 已收窄**）：`am start -n '<pkg>/<activity>' --activity-clear-task` 只在**我们自己那条 CLI**（`packages/agents/pointcheck-runner/scripts/run_case.py`）上保留；挂到 Munk 的 runner 上时复位归 Munk 的 `start_state`（unlock + app_reset），`munk_runtime` 传 `reset_first=False`，不再 force-stop/启动第二次。唯一还由我们补的是"入口直达"（表里声明了入口的行要 `am start -n` 到目标页，Munk 的复位做不到这个），并且它只在入口非空时发一条。回归断言：`test_reset_is_skipped_when_host_already_reset`。
 - 设计结论：**点检表每行应带一个"入口 Activity"列做直达**，只读校验行的 runner 步数应为 1，而不是让它从 App 首页导航过去。
+- **入口直达的洞（2026-12-09 实测并已修，改在我们自己的 `backend.py`）**：`AdbBackend.launch_entry` 原来发的是裸 `am start -a <entry>`。A960 上栈顶已经是蓝牙页时再发 `android.settings.DISPLAY_SETTINGS`，系统只回 `Warning: Activity not started, intent has been delivered to currently running top-most instance.`，**页面根本不动**，接着抓的那一屏其实是上一行的蓝牙页（连 `force-stop` 后冷启都仍停在 `ConnectedDeviceDashboardActivity`；只有加 `--activity-clear-task` 才落到 `Settings$DisplaySettingsActivity`）。也就是说"入口"这一列在多行连续跑时是假的，004/005 会被判到错误的屏上，008 那条"不该串页"的断言更是直接被绕过去。修法：`launch_entry` 固定带 `--activity-clear-task`（`-a`/`-n` 两种写法都覆盖），回归断言 `AdbEntryCommandTests` 两条，全量 `python tests/test_offline.py` → 73 tests OK。这条只动命令形状，设备上不留任何东西。
+- **耗时实测（2026-12-09，macOS + PAX A960，0-token 直连 adb/u2，不发模型请求）**：`app_stop` 0.15s → `monkey -p com.android.settings -c LAUNCHER 1` **61.22s 才返回**（u2 的 `base.py:93` 默认 `timeout=60`，也就是说再慢一点就要抛）→ `app_wait` 1.08s 拿到 pid。所以 `start_state` 的 app_reset 一步在 PAX 上就要吃约 1 分钟，这就是页面上"任务开始了卡好一会儿才动"的主要来源；根因还是永不 idle（见"设备侧的观测与注入通道"），monkey 自己的 `waitForIdle` 也等不到。
+- **同一条复位在模拟器上不卡（2026-12-09 17:32，`op_20261209093235_7e000e3c`）**：run 起点 17:32:35，第一张截图 17:32:41 —— unlock + `app_stop` + monkey + 首帧一共 **6 s**，五帧之间稳定 3 s 一张。所以上面那 61.22 s 和 `frame()` 的 50.34 s 都是 **PAX 那台机的属性**，不是这条启动链路本身的固有成本；换模拟器体验时"卡"这一档直接消失，不需要等任何修复。
+- **附带发现，是我们自己那一侧的**：`munk_runtime.py:331` 的 `final_frame=_safe_frame(backend)` 无条件再跑一次 `frame()`。第一次已经因为永不 idle 判了 `BLOCKED_ENVIRONMENT`（实测 `frame()` = **50.34s**，见下），这次补证据的调用还会把同一个必败的 2×2 dump 轮次**再付一遍**。这条只影响成本，不影响判定，暂未改。
 
 ### U3 中文在 GBK 控制台整片变成替换字符
 
@@ -184,13 +279,36 @@ git format-patch v0.34.1 -o patches/
   - 方案三：不修，交付时只用单条 case 入口（`POST /v1/run/case` 或 Route B 的 `run_case.py`），并在文档写明 Run Plan 按钮当前不可用。
 - 换基线时的判定方法：grep `plan_execution_service.py` 里 `_update_operation_progress(` 的实参，看是否已出现 `phase=`。
 
-### U7 `/v1/devices?platform=all` 在 Windows 上整片 500，前端多个页因此空白
+### U7 `/v1/devices?platform=all` 整片 500，前端多个页因此空白（已由 P9 根治）
 
 - 实测：`GET /v1/devices`（不带 platform）返回 500；`GET /v1/devices?platform=android` 返回 `ok:true` 且能列出 `TB335FC (android)`。
 - 原因：`src/munk/adapters/shared/device_queries.py:29-33` 的无 platform 分支会**遍历所有已注册设备工厂**，其中 iOS 工厂在 Windows 上会去起一个不存在的工具，异常没有被隔离，直接把整个请求带崩（和 U4 是同一类"一处失败全表失败"）。
 - 前端影响面：`apps/web-ui/src/features/tests/pages/CaseDetailPage.vue:47` 用 `useDevicesQuery('all')` 填设备下拉框 → 下拉框空 → **Run Case 按钮永久置灰**；`home`、`runs`、`schedules` 三页同样用 `'all'`，所以设备计数/筛选也拿不到数据。Plan 页正常，因为它按 android 查。
 - 当前可用绕法（不改代码）：请求时显式带 `platform=android`；页面上选 Android 而不是"全部"。
-- 待选修法（尚未实施）：① 上游侧在 `device_queries.py` 的循环里 per-factory try/except；② 前端把 `'all'` 改成当前平台的明确值，需要 `npm run build` 重打 `dist`。
+- 修法：① 上游侧在 `device_queries.py` 的循环里 per-factory try/except——**已实施，见 P9（2026-12-09）**；② 前端把 `'all'` 改成当前平台的明确值——Case 详情页曾按此实施（P8），P9 验通后已回退。
+- macOS 复现（2026-12-08）：同一对请求在这台机器上也成立——`GET /v1/devices` → 500 `device_discovery_failed: ios device bridge build output missing`，`GET /v1/devices?platform=android` → 200 且列出 `M9200`。所以这不是 Windows 独有，是"缺 iOS 工具链"这一类环境问题。
+
+### U8 行不 passed 就自动追 knowledge post action，缺 embedding 模型时先烧一轮 token 再失败
+
+- 实测（2026-12-08，macOS + M9200，`run_case` 007）：run 本身死在 context prepare（`detect.onnx` 不存在，见"运行期依赖"第 2 条），`llm_transcript.jsonl` 0 字节、`judge_result.token_usage=None`——**runner 和 judge 一次模型请求都没发**。但 verdict≠passed 触发 `src/munk/services/post_run_analysis/trigger.py:20-26` 的 `should_trigger_knowledge_post_action`，子操作 `op_20261208084327_d19255d9` 先发了 2 次真实请求（6,586 + 11,603 = **18,189 input / 395 output**，`cached_input_tokens` 全 0），随后才报 `knowledge embedding model directory not found`。
+- 实测二（2026-12-09，macOS + PAX A960，`run_case` 007，从 web UI 点的）：这次的拦路是**关于页永不 idle**（见"设备侧的观测与注入通道"），`local_status=BLOCKED_ENVIRONMENT`、judge `verdict=failed` 且 `token_usage=None`、`llm_transcript.jsonl` 0 字节——**runner 和 judge 仍然 0 请求**。但同一个 post action 这次烧了 **3 次请求、32,870 input / 781 output（`cached_input_tokens` 3,456，三次全 200）**，子操作 `op_20261209082216_b295d13b` 最后报 `Exceeded maximum retries (1) for output validation`，即这 33k 连结果都没落地。
+- 更糟的是它**产出的结论是错的**：`events/000148_llm_response.json` 里那张候选卡片把失败归因成"iOS device bridge build output missing / Device discovery repeatedly fails for 'ios' runtime"，workaround 写的是"跑 Android 用例前先补齐包括 ios-device-bridge 在内的所有 sidecar 构建"。它把 **P9 那条例行 warning 当成了因果**，而真实原因是设备侧 dump 永不 idle。也就是说 post action 不只是烧 token，还会把噪声写成看起来可信的知识——这类内容一旦进卡片，会污染 plan 侧的知识召回。
+- 原因：`build_default_app_knowledge_embedding_service()`（`packages/shared/agent-base/src/munk/app_knowledge/build_service.py:153-159`）在 LLM 工具循环**之后**才校验模型目录。`nomic-embed-text-v1.5/onnx/model_int8.onnx` 是随发行包落位的资产（`packages/shared/knowledge-runtime-local/src/munk_knowledge_local/constants.py:16-22` 指向包内 `resources/`，该目录在源码树里根本不存在），editable 安装拿不到，`uv.lock` 也不会带。
+- 影响我们：每行只要不 passed 就多烧约 **18k–33k**（两次实测，取决于它在哪一步崩），而且失败信息和点检毫无关系，页面上像"run 失败了"。
+- 修法待定（两条都尚未实施）：① 补 embedding 模型——`config/build/runtime-version.json` 其实已经 pin 了：`knowledge_embed_model.url = https://downloads.munk.sh/models/embed/nomic-embed-text-v1.5.zip`、sha256 `81140ed3f09ac4fbef9f9f4f473cfca78e29f6fb335d6f9a85762c312f2698c4`、95,092,974 字节，本机 HEAD 200 可达。但 `build_helpers.py` 只有 `prepare-icon-model` 一个子命令，没有 embed 版，要手工下载解压到 `packages/shared/knowledge-runtime-local/src/munk_knowledge_local/resources/models/nomic-embed-text-v1.5/`，落位文件名是 `onnx/model_int8.onnx`（`constants.py:9-11`）。② 在 serve launcher 里把 `should_trigger_knowledge_post_action` 包一层"模型目录不存在就跳过"（与 P3 的挂载同类，上游 0 行改动）。
+- **补模型不等于省这 18k**：那 18,189 input 花在请求侧，崩点在请求之后。补上以后 post action 会真的跑完并写出卡片，token 只会 ≥18k。
+- **但这套能力要留，不关**（2026-12-08 复核，纠正本条早先"对我们的流程没用"的说法）：知识是上游闭环的读侧，接入点比先前写的多——`packages/agents/plan-agent-runtime-local/src/munk_plan_local/prompt_builders.py:86` 把 `build_plan_knowledge_recall_section` 拼进 plan prompt；`src/munk/services/planning/runtime_host.py:114-127` 给 plan 挂 `build_app_knowledge_tools`；卡片还有独立的 review/approval 流水（`src/munk/services/knowledge/card_service.py`、`approval_service.py`）和整页 UI（`AppKnowledgePage`）。
+- **而且读侧同样吃这个模型，没有中间态**：`src/munk/services/knowledge/loader.py:23-33` 只在**零卡片**时走 document-backed（不需要 embedding）；一旦 post action 写出过卡片，就走 `build_runtime_backed_knowledge_provider` → `create_knowledge_runtime` → `packages/shared/agent-base/src/munk/app_knowledge/index_sync_service.py:24` 必须建 embedding service。所以要保留闭环就必须补模型，"先跑起来以后再说"会把自己卡在读写都不可用的中间状态。
+- 结论（**2026-12-09 改了**）：原先写的是"采纳修法 ①，② 只在额度吃紧时临时用"。实际先落的是 **修法 ②**，见 P11（serve launcher 里把触发函数换成恒 False，`MUNK_KNOWLEDGE_POST_ACTION=1` 一键恢复）。随之 **修法 ① 挂起**：卡片保持 0 张，读侧一直走 document-backed，那个 91 MB 的 embedding 模型现在不需要下。**能力没删**——`card_service.py` / `approval_service.py` / `AppKnowledgePage` / plan 召回全部还在，只是自动写卡这条路暂时停摆；要真正用上闭环时先补模型再打开开关。
+
+### U9 API 派生的子操作走 CLI 子进程，落到的存储根和父进程不是同一个（每条失败行都会挂一条红的 optimize_case）
+
+- 实测（2026-12-09 17:33，模拟器跑 003 失败后自动追加的 `op_20261209093309_f2009427`）：1.2 s 收口 `status=failed`，产物只有一个 `launcher.log`，里面是 `RequirementPlan not found: /Users/xiaoyh/Desktop/munk-ai-full/.munk/assets/plans/android-settings/plan_20261208075720_a6f57d2b.json`。这个 plan **存在**，只是在另一棵树里：`/Users/xiaoyh/Library/Application Support/MunkAI/assets/plans/android-settings/plan_20261208075720_a6f57d2b.json`。**2026-12-10 10:22:42 的 006 又原样复现一次**（`op_20261210022242_81e1b5c6`，1.6 s，同一句话、同一个不存在的路径），说明它不是偶发。
+- 原因（三层，都核实过）：① 子操作是**子进程**，`services/operations/launcher.py:41-51` 用 `os.environ.copy()` + `cwd=Path.cwd()` 起 CLI，只往里塞 `OPERATION_ID`/`OPERATION_DB`，**不塞父进程实际在用的 home**。② 父进程（我们的 `serve_munk_api.py` → local API）用的是 profile 根：`src/munk/user_data.py:13` 直接 `default_profile_home()`，即 `~/Library/Application Support/MunkAI`。③ 子进程走 CLI 入口 `src/munk/cli.py:53` 的 `apply_default_home(StorageMode.WORKSPACE, workspace_root=Path.cwd())` → `<repo>/.munk`。`storage_mode.py:60-67` 只在 `MUNK_HOME` **没设**时才按 mode 取默认并写回环境，而我们的 launcher 从来不设它（`munk serve` 会设，见 `adapters/cli/serve_command.py:77`，我们绕过了那条命令）。
+- 上游自己的不一致：`munk serve` 用 PROFILE，`munk <其它命令>` 用 WORKSPACE，子进程却总是走 WORKSPACE 那条入口——所以从 API 触发的任何"另起进程"的子操作都会掉到 `<repo>/.munk`，和 API 看得见的那棵树脱节。
+- 影响我们：每条 verdict≠passed 的行都会在子操作列表里挂一条**与点检无关的红色 `optimize_case`**（P11 只封了 post action，没动 optimize），失败原因还是"plan 不存在"这种误导信息。0 token，但污染时间线和页面。plan 侧那棵树本身没坏。
+- 修法（**2026-12-10 已落，见 P12**）：两条一起做完了——① `serve_munk_api.py` 里把 `MUNK_HOME` 钉成 profile 根（根因，无条件生效），② optimize 触发默认封住，设 `MUNK_OPTIMIZE_POST_ACTION=1` 才开回来。用户 2026-12-10 的要求原话是"加个开关，现在先关掉，等之后 AI 通道稳定了再打开"。开回来之后 `--assets-root` 的 fallback 会指向 `<Munk AI home>/assets`（`cli.py` 选项帮助里写明了这条 fallback），plan 找得到，**也就是真会开始按每条失败行烧一发请求**。注意**上游没有布尔开关**：`OptimizeCasePolicy.should_trigger`（`services/optimization/policy.py:14-29`）只看 judge 给的 `needs_optimization`、`attempt_count>1` 和几个 signal，而 judge 只要认为该优化就会把 `needs_optimization` 置真（10:22 那发 006 的 `judge_result.json` 就是 `needs_optimization=true`），所以只能在我们这侧封。
+- 顺带记下同一个请求里的另一个上游毛病：子操作 `request_json` 的 `case_title` 填的是 judge 那句 summary（"The test passed based on verifying…"）而不是用例标题，说明 optimize 侧取错了字段。不影响本次失败（它死在读 plan 之前）。
 
 ## 我们的代码在仓库里的位置（2026-12-07 迁入）
 
@@ -228,6 +346,7 @@ packages/agents/pointcheck-runner/
   - 图集只认 `screenshots/raw|annotated`（`/artifacts/{id}/children` 返回 `image_directory`）；PNG 放进 `observation/frames` 页面上一条都看不到，该目录的 children 接口直接 unsupported。
   - 产物 id 在 run 记录里带 attempt 前缀（`attempt_0_decision_trace`），顶层 `decision_trace` 查不到。
 - 回归检查：`packages/agents/pointcheck-runner/tests/test_offline.py` 的 `MunkArtifactShapeTests` 钉住上面三个形状（在 Munk venv 里跑；无 Munk 时自动 skip）。
+- **serial 不许回退（2026-12-09，接了模拟器之后必须由我们兜住）**：`munk_backend.open_backend()` 拿不到 `device_ref` 时过去回退成"默认设备"（`AdbBackend(serial="")` → `_adb_prefix` 不加 `-s`）。只接一台时看不出问题，接上第二台就出事：17:29:07 那发 003（`op_20261209092907_551e23f5`，A960 + `emulator-5554` 同时在位）2.65 s 就收口，`judge_reason` 是 `adb 失败(1) adb: more than one device/emulator`——动作发到了哪台都不知道。现在改成取不到 serial 直接抛 `DeviceError`（`munk_backend.py:20-29`），宁可跑不起来也不判错设备。同一条 run 在 17:32:35 serve 重启加载该改动后重跑就正常（`op_20261209093235_7e000e3c`，34.6 s，5 帧、判定落盘），是一组现成的前后对照。
 
 ## 环境前置条件
 
@@ -240,4 +359,35 @@ packages/agents/pointcheck-runner/
 - Python 依赖可用 pip 安装：根 `pyproject.toml` 的 `[project].dependencies` 含 24 个 `munk-*` 本地包（仓库内共 25 个子项目，其中 `munk-recording-agent-api` 未被根包依赖），它们只由 `[tool.uv.sources]` 映射到 `packages/**`，在 PyPI 上全部 404（已核实），因此需要显式传 `-e` 路径列表；`setup` 脚本按扫描结果传入，不写死数量。所有子项目版本均为 0.1.0，恰好满足根包的 `>=0.1.0`。
 - `packages/shared/perception-sdk-full` 用普通 setuptools，ONNX 模型（`resources/vision-core/*.onnx`）随源码入库，安装时不联网下载模型。
 - 不安装 `uv`、不下载 PBS Python、不构建 standalone runtime。上游 `scripts/install.ps1` 是"下载预编译 standalone runtime"的安装器，不是源码开发引导脚本，与我们的路径无关。
+
+### 设备侧的观测与注入通道（2026-12-09 复测，结论已改）
+
+三台真机各缺不同的半边，都是 ROM/EMM 策略，不是我们的代码，也不是上游缺陷：
+
+| 设备 | 注入（`adb shell input`） | 抓取（截图 / 控件树） |
+| --- | --- | --- |
+| PAX M9200（`2870000262`） | 拒：`INJECT_EVENTS` SecurityException，rc=255 | 截图可用；`uiautomator dump` 在设置"关于"页永不 idle，卡死 |
+| Redmi `2312DRAABC` | 拒：MIUI 需先开「开发者选项 → USB 调试（安全设置）」 | **正常**，包括它的"关于手机"页（68 节点，含"认证型号"） |
+| **PAX A960**（`1180245619`，PayDroid 14 / Android 14，720x1600） | **可用**：`keyevent 4` 真把 Settings 退回 launcher（`topResumedActivity` 变了） | **可用**，只有"关于设备"页永不 idle，见下 |
+| **本机 Android 模拟器**（`emulator-5554`，`sdk gphone64 arm64`，Android 16 / SDK 36，语言见下） | 可用：`keyevent 4` 1.21s 把设置退回 `NexusLauncherActivity`，`screencap` 1.80s 出 1,393,883 字节真 PNG | **可用且快**：WLAN/蓝牙/显示/声音/日期与时间五页 `uiautomator dump --windows` 全部 2.0–2.4s、65–102 节点；**但"关于设备"页同样 `ERROR: could not get idle state.`，11.95s** |
+
+- **纠正上面那条归因（2026-12-09）**：原先写"非 PAX 的 Redmi 同一页能 dump，说明这是 PAX 固件的层级特征，不是通用缺陷"。**这句话不成立**：Android 16 的 AOSP 模拟器在同一页（`Settings$MyDeviceInfoActivity`）失败签名和耗时（11.95s）与两台 PAX 机逐字一致。所以"永不 idle"是**新版 AOSP 设置关于页自己的特征**，PAX 只是恰好也中招；换设备/换模拟器都躲不开 007/008 这两行，能躲开的只有旧 ROM（那台 Redmi）。选行跑之前别拿"不是 PAX"当安全依据。
+- 模拟器另一个坑：它是 **en-US**，屏面文字是 `Wi‑Fi`（中间是 U+2011 非断字符）、`Brightness`、`Media volume`、`Date`——表里的中文断言目标一条都不命中，想在模拟器上跑通必须先把系统语言切成简体中文。
+- **该语言前提已满足（2026-12-09 17:4x 复测）**：`adb -s emulator-5554 shell getprop persist.sys.locale` = `zh-Hans-CN`（Android 16，`sys.boot_completed=1`）。所以中文断言现在能命中，17:32 那发 003 的本地断言就是靠屏上的『蓝牙』过的。
+- **模拟器是这台机器目前唯一端到端跑通的执行面（2026-12-09 17:32:35，web UI 点 003，`op_20261209093235_7e000e3c`）**：整发 **34.6 s**（对照 A960 上 007 的 149.2 s 卡顿），5 帧截图 + `observation/frames/step_0000.json`（1,770 字节树）全部落盘，首帧只用了 6 s；模型 3 请求 / 8,166 token / `qwen3-vl-plus`；judge 正常出 verdict。**"关于页永不 idle"那一档在模拟器上同样存在**（上表 11.95 s 那次就是模拟器测的），所以 007/008 在模拟器上照样别点。
+- 上面那发之前 3 分钟（17:29:07，同一个 003、同一个模拟器）2.65 s 就死在 `adb: more than one device/emulator`——那是 A960 和模拟器同时在位、`open_backend` 还没加 serial 守卫时发的。修完并重启 serve 才有 17:32 那发，见"我们的 runner 挂载"里的 serial 条。
+
+A960 的抓取通道当天从"全废"变成"通"：`exec-out screencap -p` 和 `shell screencap -p /sdcard/x.png` 都出图（1,381,329 / 90,377 字节，取回肉眼验过是真图，不是黑屏）；`uiautomator dump` 与 `--windows` 在桌面、设置首页、蓝牙、显示、声音、日期与时间六个页面全部成功（8,378–36,314 字节，`--windows` 那份含 `com.android.settings` + `com.android.systemui` 两个窗口）。前一天同机同命令是 `ERROR: null root node returned by UiTestAutomationBridge` + screencap 0 字节 —— 说明这是 EMM 侧可动的策略，不是固件的永久限制。
+
+唯一还失败的是 `android.settings.DEVICE_INFO_SETTINGS`（关于页），plain / `--windows` / `--compressed` 三种写法都返回 `ERROR: could not get idle state.`，失败签名和 M9200 完全一致：`dumpsys activity top` 里有两个 `android.widget.ProgressBar{... V.ED.V... ......ID 0,0-0,0}`（可见、零尺寸、无限动画）。`uiautomator` 命令没有跳过 idle 的参数（未知参数被当路径静默忽略），动画缩放归零在 M9200 上已实测无效。单次失败 dump 实测 12.1 s，我们的两轮 × 两变体 + 0.6 s 释放 ≈ **每帧多约 50 s**。
+
+- 后果：只有 007/008 这两行（都指向关于页）在 PAX 机上跑不了，其余八行的观测+注入通道在 A960 上是齐的。
+- ⚠️ 点这两行仍然危险：verdict≠passed 会追 `knowledge_post_action`（U8），**那一发照旧烧约 18k**。
+- **决策（2026-12-09，用户定的）：不修，选"换设备/跳过这两行"。** 理由：① 影响面只有 2/10 行；② 非 PAX 的 Redmi 同一页能 dump，说明这是 PAX 固件的层级特征，不是通用缺陷；③ uiautomator2 兜底要往设备 push `/data/local/tmp/u2.jar` 并用 `app_process` 起常驻 server（本机装的 v3.5.0：`core.py:70`、`core.py:240`），输入文字那条路还要装 `app-uiautomator.apk`（`_input.py:71`），而那个 server 独占全局唯一的 UiAutomation 槽位、会把我们的 adb dump 直接 SIGKILL（`backend.py:145` 的 `_free_ui_automation()` 就是为它存在的）。用户原话："u2 不是不能上，但不是现在。"
+- 另一条独立的坑：007 的期望值"型号"在 A960 的中文关于页上根本不出现（页面写的是"设备名称 A960"，"型号"可能在"设备详细信息"更下面，需滚动）。这属表迁就 ROM 措辞那一类，改期望值 0 token，不用等任何修复。
+- 附带观察：关于页**首帧是空白的**（`am start` 后立刻截图只拿到水印），等内容渲染完再截才有全图。我们 `frame()` 的截图发生在 dump 尝试之后约 12 s，实测拿到的是有内容的图，所以像素兜底不会踩这个坑。
+- **计时复核（2026-12-09，同机）**：单次 `uiautomator dump` 12.12 s（rc=0、stdout 空、不落文件，stderr `ERROR: could not get idle state.`），`AdbBackend.frame()` 端到端 **50.34 s**，`screencap` 1.02 s、`screen_size` 0.14 s、`current_activity` 0.39 s——50 s 全在 dump 轮次上。失败时前台已确认是 `com.android.settings/.Settings$MyDeviceInfoActivity` 且连续 25 s 稳定，所以永不 idle 与屏保无关。
+- **一个会把人带偏的现象**：复位期间 monkey 挂住那一分多钟里屏幕会落进 PAX 屏保，此时 `mCurrentFocus` 是 `com.paxsz.screensaver/android.service.dreams.DreamActivity`，而 `topResumedActivity` 已经是 settings。我们 `backend.py:30-37` 的 `ACTIVITY_QUERIES` 把 `mCurrentFocus` 放在第一条，所以 `current_activity()` 在这种时刻会报屏保而不是真正的活动页——判断"有没有进到目标页"要看 `topResumedActivity`，别信这个返回值。
+- **A960 逐行 0-token 预检（2026-12-09，直接调 `AdbBackend._dump_xml` + `_nodes`，不发模型请求）**：003 蓝牙 3.48s / 48 节点 / 命中『蓝牙』✓；006 声音 3.51s / 59 节点 / 命中『音量』✓（媒体音量、铃声音量…）；009 日期与时间 3.47s / 54 节点 / 命中『日期』✓（含"2026年12月9日"）；004/005 当时读到的还是上一行的蓝牙屏面（就是上面那个入口洞）。所以第一个 green 应该从 **003 或 006** 里挑，而不是继续点 007。
+- 复测命令（只读，零 token）：`adb exec-out screencap -p > /tmp/x.png`、`adb shell uiautomator dump --windows /sdcard/p.xml`、`adb shell input keyevent 4` 前后对比 `dumpsys window | grep mCurrentFocus`、`adb shell dumpsys activity top | grep ProgressBar`。
 

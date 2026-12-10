@@ -37,9 +37,12 @@ $env:PYTHONIOENCODING = "utf-8"
    能用离线回归（Route C）验掉的事，不要花钱发模型请求。
 5. **还悬着的决定，摆给他选，别替他定**：
    - U6（run plan 必挂）改不改：我们 launcher 里 monkey-patch / 改上游那三行 kwargs / 不修只用单行入口；
-   - U7（`platform=all` 设备接口 500）改哪侧：上游 per-factory try/except，还是前端把 `'all'` 换成明确平台并 `npm run build`；
+   - U7（`platform=all` 设备接口 500）改哪侧：**已按"上游 per-factory try/except"根治（P9）**，前端把 `'all'`
+     换成明确平台那半边也留着（Case 详情页，P8）；
    - 入口列已废弃，但 `src/pointcheck/munk_runtime.py:320` 那条 `launch_entry` 还要不要留；
-   - `apps/web-ui/package-lock.json`（7,376 行，是我生成的 npm 锁，仓库原本是 pnpm）留不留；
+   - 两处 npm 锁留不留（仓库原本是 pnpm）：`apps/web-ui/package-lock.json` 已随 e2c8f9c 入库（7,376 行），
+     `sidecars/recording-bridge-local/package-lock.json` 是 12-10 建录屏 sidecar 时新出的（180 KB），**未提交**——
+     要么两处一起进、以后前端全走 npm，要么两处都撤，不要只留一半；
    - `src/pointcheck/config.example.json` 里引用了一个内网交接文档的 id，公网仓要不要脱敏；
    - 根 `README.md` 顶部指向我们这段，是长期留还是交付前撤掉。
 
@@ -79,8 +82,24 @@ python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
 `MUNK_RUNNER=pointcheck：执行器=pointcheck（官方 local 本次不暴露）`。想整份退回官方执行器做对照，
 在起服务之前 `$env:MUNK_RUNNER = "local"`。想省掉我们规划那一发，起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`。
 
-另一个页面坑：设备页**选 Android，别选"全部"**。选全部时它会枚举所有平台的发现工厂，本机没有 iOS 工具链，
-整个接口返回 `device_discovery_failed`（`src/munk/adapters/shared/device_queries.py` 的无 platform 分支）。
+下面三行是**成本开关**的当前状态（默认全关，见 `LOCAL_PATCHES.md` 的 P11/P12），起服务时都会打出来：
+
+```
+已关闭：非 passed 行不再自动追加 knowledge_post_action 子操作
+子操作根目录已对齐：MUNK_HOME=…（父进程本来就用这一根）
+已关闭：judge 建议优化也不再自动追加 optimize_case 子操作
+```
+
+- `$env:MUNK_KNOWLEDGE_POST_ACTION = "1"` 开回"失败行自动长知识卡片"。**开之前**要先补 `nomic-embed-text-v1.5`
+  （91 MB，见 `LOCAL_PATCHES.md` 的"运行期依赖"），否则它会烧完一轮 token 再报缺模型（U8）。
+- `$env:MUNK_OPTIMIZE_POST_ACTION = "1"` 开回"judge 认为该优化时自动追一条 `optimize_case`"。根目录已经对齐，
+  开回来子进程找得到 plan，也就是**真会按每条失败行烧一发请求**（U9/P12）。
+- `MUNK_HOME` 我们只在没设的时候才填 profile 根；外部显式设了就一直沿用外部的值。
+
+设备页可以选"全部"了：`src/munk/adapters/shared/device_queries.py` 的无 platform 分支原来会被单个坏掉的
+发现工厂连坐（本机没有 iOS 工具链 → 整片 `device_discovery_failed` 500），现已按工厂做故障隔离，失败的平台
+落在响应的 `data.discovery_failures` 里（P9）。**改完上游源码要重启服务才生效**。设备页会把这个字段念出来
+（P10：`useDeviceDiscoveryQuery` + 工具栏下方一条提示），其它页面的下拉框仍然不解释"为什么少了一个平台"。
 
 ```powershell
 # A2. 另开一个终端，把一张点检表推成它的 plan（表没有就先用模板）
@@ -97,10 +116,12 @@ python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
    跑完看三处：结论（它的 judge 出的 `passed / failed / incomplete`）、证据面板（judge 引用的屏幕文字）、
    产物图集（截图必须落 `screenshots/raw` 才会出现在这里）。
 
-   ⚠️ **v0.34.1 的这两个按钮现在都点不动，原因是上游缺陷，不是我们的挂载**（详情在仓库根 `LOCAL_PATCHES.md` 的 U6/U7）：
-   - **Run Plan** 必挂：约 95 ms 报 `phase: Field required`，run 目录只落 `plan.json`，**不烧 token**。
-   - **Run Case**（用例详情页）按钮永久置灰：那个页面用 `platform=all` 查设备，本机没有 iOS 工具链，接口整片 500，下拉框是空的。
-   今天可用的单行入口是命令行 `POST /v1/run/case`（见下面 A4），Plan 页本身能正常打开、看得到 `TB335FC (android)`。
+   ⚠️ **v0.34.1 的这两个按钮在基线上都有问题，详情在仓库根 `LOCAL_PATCHES.md` 的 U6/U7**：
+   - **Run Plan** 必挂：约 95 ms 报 `phase: Field required`，run 目录只落 `plan.json`，**不烧 token**。仍未修（U6 悬着）。
+   - **Run Case**（用例详情页）按钮曾经永久置灰：那个页面用 `platform=all` 查设备，本机没有 iOS 工具链，接口整片 500，
+     下拉框是空的。现在由接口侧按工厂隔离解决（P9）；页面侧曾改按当前 app 的平台查（P8），P9 验通后已回退。
+   命令行 `POST /v1/run/case`（见下面 A4）仍是可控性最好的单行入口；Plan 页本身能正常打开、看得到设备。
+   **今天真正卡住真机 run 的不是按钮，是设备侧的注入/抓取策略**，对照表和复测命令在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
 
 4. 设了 `MUNK_POINTCHECK_PROVIDER=script` 就**省掉我们规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求）。
    注意这只关我们的通道：Munk 的 judge 仍无条件跑，一行照样 ~3.6K token（实测 3,655）。

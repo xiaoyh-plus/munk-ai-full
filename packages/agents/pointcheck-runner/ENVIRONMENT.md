@@ -64,6 +64,7 @@ bash scripts/setup.sh
 | `apps/web-ui` 前端源码与 `package-lock.json` | 在仓里 |
 | Python 虚拟环境 `.venv` | **不在**——跑 `setup.ps1`（先 `-DryRun`）重建 |
 | `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; npm run build` |
+| 录屏 sidecar：`sidecars/recording-bridge-local/` 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | **不在**（前两个 gitignore，`server.bin` 是显式下载的）——**不用录屏就整段跳过**。要用按 `LOCAL_PATCHES.md`"运行期依赖"第 5 条三步走（npm install → tsc → `fetch-scrcpy-server 3.3.3`），P14 让它不再要求 pnpm；起服务时 node 要么在 PATH 上，要么 `MUNK_NODE_BIN` 指绝对路径（本机 Node 不在 PATH） |
 | 模型通道（base_url / model / api_key）与 `local.agents.judge.tool_budget: 0`，在 `%LOCALAPPDATA%\MunkAI\config\config.yaml` | **不在**，也不该进仓——新机器要手填一次 |
 | A2 导入出来的 plan（`%LOCALAPPDATA%\MunkAI\assets\plans\android-settings\plan_*.json`） | **不在**——重跑 A2 即可，但会得到一个**新的 plan_id** |
 | 历史 run 与产物（`%LOCALAPPDATA%\MunkAI\runs\*`） | **不在**——只能当留档，新机器不复现 |

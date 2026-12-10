@@ -107,6 +107,50 @@ def suppress_optimize_post_action() -> str:
     return "已关闭：judge 建议优化也不再自动追加 optimize_case 子操作"
 
 
+def use_npm_recording_bridge() -> str:
+    """让录屏 sidecar 用 npm 装出来的依赖起，不去要求 pnpm（P14）。
+
+    上游 `RecordingBridgeManager._build_command` 的 dev 分支（`services/recording/bridge_manager.py:340-358`）
+    硬要求 `pnpm` 在 PATH 上，再 `pnpm --dir … exec fastify start …`。这份 sidecar 的依赖是 npm 装的
+    （`node_modules/fastify-cli/cli.js` 在位），pnpm 没有也装不上（这台机器的 Node 是手工放的独立副本），
+    所以换成 `node <cwd>/node_modules/fastify-cli/cli.js start …`：参数形状、cwd、端口协商全不动，
+    只把"谁来 exec"换掉。node 仍旧走上游同一个 `shutil_which`（:340/:426），前提是"node 在 PATH 上"，
+    这条上游本来就有；本机的 Node 是手工放的独立副本、不在 PATH，所以额外读 `MUNK_NODE_BIN` 指绝对路径
+    （和 `MUNK_ADB_PATH` 同一个套路），不给它写死任何机器相关的路径。
+    distribution 分支（打包发布用的 bundled node + standalone_bootstrap）原样交给上游，不碰。
+    """
+    if (os.environ.get("MUNK_RECORDING_BRIDGE") or "").strip().lower() in {"pnpm", "upstream"}:
+        return "MUNK_RECORDING_BRIDGE=upstream：用上游的 pnpm 起法"
+    _bootstrap.bootstrap_repo_paths()
+    from munk.services.recording import bridge_manager as bridge_hooks
+    from munk.services.recording.bridge_manager import RecordingBridgeManager
+
+    original = RecordingBridgeManager._build_command
+
+    def _build_command(self, *, port: int) -> list[str]:
+        if bridge_hooks.resolve_runtime_layout().layout_mode == "distribution":
+            return original(self, port=port)
+        node_bin = bridge_hooks.shutil_which(os.environ.get("MUNK_NODE_BIN") or "node")
+        fastify_cli = self.fastify_cli_path
+        if node_bin is None or not fastify_cli.exists():
+            return original(self, port=port)
+        return [
+            node_bin,
+            str(fastify_cli),
+            "start",
+            "-l",
+            "warn",
+            "-a",
+            self._host,
+            "-p",
+            str(port),
+            "dist/app.js",
+        ]
+
+    RecordingBridgeManager._build_command = _build_command
+    return "录屏 sidecar 起法：node + node_modules/fastify-cli/cli.js（npm 装的依赖，不需要 pnpm）"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -119,13 +163,15 @@ def main() -> int:
     print(suppress_knowledge_post_action())
     print(align_child_operation_home())
     print(suppress_optimize_post_action())
+    print(use_npm_recording_bridge())
 
     import uvicorn
 
     from munk.adapters.local_api.app import create_local_api_app
 
-    # The recording bridge is a node sidecar we neither build nor need for Android runs;
-    # without this flag the app raises RecordingBridgeError at startup.
+    # 录屏 sidecar 是**懒启动**的：真正点录屏时 `RecordingBridgeManager.ensure_running()` 才 spawn，
+    # 所以这里跳过开机自启只是为了不让 serve 被"可选 sidecar 没就绪"整片打死（U11），不是禁用录屏。
+    # 前提是 `dist/app.js` 和 `scrcpy server.bin` 都在，缺了录屏会在第一次点击时报缺产物（见 README）。
     app = create_local_api_app(
         enable_mcp=False,
         mcp_host=args.host,

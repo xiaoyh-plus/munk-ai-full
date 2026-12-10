@@ -1,7 +1,8 @@
-"""Check the two upstream patches without spending a single model token.
+"""Check the upstream patches without spending a single model token.
 
-Both patches change how a run is parameterised, so each one is verified by calling the
-patched function directly with a synthetic request instead of running a case.
+The run-parameterisation patches are verified by calling the patched function directly with a
+synthetic request instead of running a case; the device-discovery patch is verified with stub
+factories, so no device and no sidecar is touched.
 
     python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py
 """
@@ -106,10 +107,191 @@ def check_judge_tool_budget() -> None:
           f"tools={registered[DEFAULT_JUDGE_TOOL_BUDGET]}")
 
 
+def check_device_discovery_isolation() -> None:
+    import munk.adapters.shared.device_queries as device_queries
+    from munk.device import DeviceDescriptor
+
+    class BrokenFactory:
+        def list_device_descriptors(self) -> list[DeviceDescriptor]:
+            raise RuntimeError("ios device bridge build output missing")
+
+    class WorkingFactory:
+        def list_device_descriptors(self) -> list[DeviceDescriptor]:
+            return [DeviceDescriptor(platform="android", device_ref="emulator-5554",
+                                     display_name="Pixel", kind="emulator")]
+
+    original = device_queries.list_device_runtime_factories
+    original_resolve = device_queries.resolve_device_runtime_factory
+    device_queries.list_device_runtime_factories = lambda: {"broken": BrokenFactory(), "working": WorkingFactory()}
+    device_queries.resolve_device_runtime_factory = lambda **kwargs: WorkingFactory()
+    try:
+        payload = device_queries.list_devices_payload(None)
+        explicit = device_queries.list_devices_payload("android")
+    finally:
+        device_queries.list_device_runtime_factories = original
+        device_queries.resolve_device_runtime_factory = original_resolve
+
+    check("P9 discovery: a broken runtime does not blank the healthy ones",
+          [item.device_ref for item in payload.items] == ["emulator-5554"],
+          f"items={[item.device_ref for item in payload.items]}")
+    check("P9 discovery: the broken runtime is reported, not swallowed",
+          [failure.runtime for failure in payload.discovery_failures] == ["broken"],
+          f"failures={[f.runtime for f in payload.discovery_failures]}")
+    check("P9 discovery: explicit platform keeps the upstream single-factory path",
+          [item.device_ref for item in explicit.items] == ["emulator-5554"] and not explicit.discovery_failures)
+
+    from munk.adapters.shared.payload_models import DeviceListData
+
+    check("P9 discovery: the failure list is part of the serialised response",
+          "discovery_failures" in DeviceListData().model_dump(mode="json"))
+
+
+def check_post_run_child_switches() -> None:
+    """P11/P12 是挂在我们 serve launcher 里的开关，这里验的是"挂对了地方"，不是行为。
+
+    行为级验证走的是真实 result.json（见 LOCAL_PATCHES.md 的 P11/P12），这里不重复发请求。
+    """
+    import os
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import munk.services.running.post_run_child_operations as hooks
+    import serve_munk_api
+
+    optimize_original = hooks._run_optimize_child_if_needed
+    knowledge_original = hooks.should_trigger_knowledge_post_action
+    home_original = os.environ.get("MUNK_HOME")
+    switches = ("MUNK_KNOWLEDGE_POST_ACTION", "MUNK_OPTIMIZE_POST_ACTION")
+    saved = {name: os.environ.get(name) for name in switches}
+    try:
+        for name in switches:
+            os.environ[name] = "1"
+        check("P11 switch: MUNK_KNOWLEDGE_POST_ACTION=1 leaves the upstream trigger alone",
+              "保留" in serve_munk_api.suppress_knowledge_post_action()
+              and hooks.should_trigger_knowledge_post_action is knowledge_original)
+        check("P12 switch: MUNK_OPTIMIZE_POST_ACTION=1 leaves the upstream optimize child alone",
+              "保留" in serve_munk_api.suppress_optimize_post_action()
+              and hooks._run_optimize_child_if_needed is optimize_original)
+
+        for name in switches:
+            os.environ.pop(name, None)
+        serve_munk_api.suppress_knowledge_post_action()
+        serve_munk_api.suppress_optimize_post_action()
+        check("P11 default off: the hooks module global is the one we replaced",
+              hooks.should_trigger_knowledge_post_action is not knowledge_original,
+              f"now={hooks.should_trigger_knowledge_post_action.__qualname__}")
+        check("P12 default off: run_case_completion_hooks' own call site is neutralised",
+              hooks._run_optimize_child_if_needed is not optimize_original,
+              f"now={hooks._run_optimize_child_if_needed.__qualname__}")
+
+        os.environ["MUNK_HOME"] = "/tmp/munk-p12-sentinel"
+        check("P12 home: an explicit MUNK_HOME is never overwritten",
+              "外部" in serve_munk_api.align_child_operation_home())
+        del os.environ["MUNK_HOME"]
+        serve_munk_api.align_child_operation_home()
+        from munk.storage_mode import default_profile_home
+        from munk.user_data import munkai_home
+
+        check("P12 home: the child's root becomes the same tree the API already uses",
+              munkai_home() == default_profile_home().resolve(), str(munkai_home()))
+    finally:
+        hooks._run_optimize_child_if_needed = optimize_original
+        hooks.should_trigger_knowledge_post_action = knowledge_original
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        if home_original is None:
+            os.environ.pop("MUNK_HOME", None)
+        else:
+            os.environ["MUNK_HOME"] = home_original
+
+
+def check_recording_bridge_launcher() -> None:
+    """P14 换的是 dev 分支里"谁来 exec"，这里用 stub 验命令形状，不去真起 sidecar。
+
+    真起桥那一次（`/healthz` 通 + `POST /sessions/:id/start` 拿到 H264 的 hello）记在 LOCAL_PATCHES.md
+    的 P14，这里不重复碰 node 进程和设备：node 装在哪、sidecar 建没建，都不该影响"封点挂对没挂对"。
+    """
+    import os
+    import types
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import serve_munk_api
+    from munk.services.recording import bridge_manager as bridge_hooks
+    from munk.services.recording.bridge_manager import RecordingBridgeManager
+
+    upstream_build = RecordingBridgeManager._build_command
+    upstream_which = bridge_hooks.shutil_which
+    upstream_layout = bridge_hooks.resolve_runtime_layout
+    switch_saved = os.environ.get("MUNK_RECORDING_BRIDGE")
+    node_saved = os.environ.get("MUNK_NODE_BIN")
+    try:
+        os.environ.pop("MUNK_NODE_BIN", None)
+        bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(layout_mode="dev")
+
+        def stub(*, resolves: dict[str, str]):
+            bridge_hooks.shutil_which = lambda name: resolves.get(name)
+            return types.SimpleNamespace(
+                fastify_cli_path=REPO / "sidecars/recording-bridge-local/package.json",
+                _host="127.0.0.1",
+            )
+
+        os.environ["MUNK_RECORDING_BRIDGE"] = "upstream"
+        check("P14 switch: MUNK_RECORDING_BRIDGE=upstream keeps the upstream exec path",
+              "上游的 pnpm 起法" in serve_munk_api.use_npm_recording_bridge()
+              and RecordingBridgeManager._build_command is upstream_build)
+        os.environ.pop("MUNK_RECORDING_BRIDGE", None)
+
+        serve_munk_api.use_npm_recording_bridge()
+        manager = stub(resolves={"node": "/stub/bin/node"})
+        cmd = RecordingBridgeManager._build_command(manager, port=17899)
+        check("P14 default on: the dev-bridge command runs node on the manager's own fastify-cli",
+              "pnpm" not in cmd and cmd[0] == "/stub/bin/node"
+              and cmd[1] == str(manager.fastify_cli_path),
+              " ".join(cmd))
+        check("P14 keeps upstream's fastify argument shape",
+              cmd[2:5] == ["start", "-l", "warn"] and "17899" in cmd
+              and cmd[-1] == "dist/app.js",
+              " ".join(cmd))
+
+        os.environ["MUNK_NODE_BIN"] = "/stub/from/env/node"
+        cmd = RecordingBridgeManager._build_command(stub(resolves={"/stub/from/env/node": "/stub/from/env/node"}),
+                                                    port=17899)
+        check("P14 honours MUNK_NODE_BIN so a manually installed Node off PATH still works",
+              cmd[0] == "/stub/from/env/node", " ".join(cmd))
+        os.environ.pop("MUNK_NODE_BIN", None)
+
+        try:
+            RecordingBridgeManager._build_command(stub(resolves={}), port=17899)
+            fell_back = False
+        except bridge_hooks.RecordingBridgeError:
+            fell_back = True
+        check("P14 leaves the missing-executable failure to upstream instead of half-building a command",
+              RecordingBridgeManager._build_command is not upstream_build and fell_back)
+    finally:
+        RecordingBridgeManager._build_command = upstream_build
+        bridge_hooks.shutil_which = upstream_which
+        bridge_hooks.resolve_runtime_layout = upstream_layout
+        if switch_saved is None:
+            os.environ.pop("MUNK_RECORDING_BRIDGE", None)
+        else:
+            os.environ["MUNK_RECORDING_BRIDGE"] = switch_saved
+        if node_saved is None:
+            os.environ.pop("MUNK_NODE_BIN", None)
+        else:
+            os.environ["MUNK_NODE_BIN"] = node_saved
+
+
 def main() -> int:
     bootstrap_repo_paths()
     check_case_budget()
     check_judge_tool_budget()
+    check_device_discovery_isolation()
+    check_post_run_child_switches()
+    check_recording_bridge_launcher()
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0
 
