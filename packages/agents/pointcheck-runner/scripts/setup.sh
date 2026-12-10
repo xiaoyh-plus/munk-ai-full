@@ -38,7 +38,11 @@ echo "解释器： $PY"
 echo "虚拟环境： $VENV"
 [ -n "${PIP_INDEX_URL:-}" ] && echo "索引： $PIP_INDEX_URL"
 
-mapfile -t projects < <(find "$REPO" -name pyproject.toml -not -path '*/node_modules/*' -not -path '*/dist/*' \
+# macOS 自带 bash 3.2，没有 mapfile
+projects=()
+while IFS= read -r project_dir; do
+    [ -n "$project_dir" ] && projects+=("$project_dir")
+done < <(find "$REPO" -name pyproject.toml -not -path '*/node_modules/*' -not -path '*/dist/*' \
     -not -path '*/.venv/*' -exec grep -l '^name = "munk' {} \; | xargs -n1 dirname | sort)
 [ "${#projects[@]}" -ge 2 ] || { echo "未发现本地 munk 包，源码不完整" >&2; exit 1; }
 
