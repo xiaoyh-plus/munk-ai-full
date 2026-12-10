@@ -25,7 +25,8 @@ from pointcheck import check as check_mod  # noqa: E402
 from pointcheck import plan as plan_mod  # noqa: E402
 from pointcheck import runner as runner_mod  # noqa: E402
 from pointcheck import table as table_mod  # noqa: E402
-from pointcheck.backend import FakeBackend  # noqa: E402
+from pointcheck.backend import DeviceError, FakeBackend  # noqa: E402
+from pointcheck.munk_backend import open_backend  # noqa: E402
 from pointcheck.model import (BLOCKED_ENVIRONMENT, ERROR_AUTOMATION, FAIL_PRODUCT, HUMAN, LOCAL, MODEL, PASS,  # noqa: E402
                    UNCERTAIN, CheckResult, Request, RunResult, Step, StepRecord)
 from pointcheck.provider import LlmError, MockProvider, ScriptedProvider  # noqa: E402
@@ -702,6 +703,22 @@ class MunkArtifactShapeTests(unittest.TestCase):
         first = self.paths.decision_trace_path.read_text(encoding="utf-8")
         self._write()
         self.assertEqual(self.paths.decision_trace_path.read_text(encoding="utf-8"), first)
+
+
+class DeviceSerialTests(unittest.TestCase):
+    """接第二台设备（模拟器）之后才暴露的洞：serial 取不到时绝不能回退到默认设备。"""
+
+    def test_serial_is_taken_from_the_selected_device_handle(self):
+        device = SimpleNamespace(info=lambda: SimpleNamespace(device_ref="emulator-5554"))
+        opened = open_backend(device, package="com.x", artifact_dir=OUT / "serial",
+                              adb_path=str(OUT / "no-such-adb"))
+        self.assertEqual(opened.serial, "emulator-5554")
+
+    def test_missing_serial_refuses_to_run_on_an_arbitrary_device(self):
+        device = SimpleNamespace(info=lambda: SimpleNamespace(device_ref=None))
+        with self.assertRaises(DeviceError):
+            open_backend(device, package="com.x", artifact_dir=OUT / "serial",
+                         adb_path=str(OUT / "no-such-adb"))
 
 
 if __name__ == "__main__":

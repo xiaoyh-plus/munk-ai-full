@@ -53,7 +53,9 @@ class AndroidDevice:
         info = self._device.info
         width = int(info.get("displayWidth") or 0)
         height = int(info.get("displayHeight") or 0)
-        device_ref = info.get("serial")
+        # 真实 uiautomator2 的 info 属性里没有 "serial" 这个键（实测 keys 只有
+        # currentPackageName/displayHeight/displayWidth/productName/sdkInt 等），serial 挂在设备对象上。
+        device_ref = info.get("serial") or getattr(self._device, "serial", None)
         return DeviceInfo(width=width, height=height, platform="android", device_ref=device_ref)
 
     def screenshot_bgr(self) -> BgrImage:

@@ -14,12 +14,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pointcheck.backend import AdbBackend
+from pointcheck.backend import AdbBackend, DeviceError
 
 
 def open_backend(device: Any, *, package: str, artifact_dir: Path, adb_path: str = "adb") -> AdbBackend:
-    """device 只用来取 serial；拿不到就退回默认设备（本机只接一台时是对的）。"""
+    """device 只用来取 serial。取不到就报错，绝不回退到"默认设备"。
+
+    回退在只接一台时看不出问题，接了第二台（比如同时开着模拟器）就会把动作和抓取发到
+    另一台机器上——adb 要么报 "more than one device/emulator"，要么更糟：静默挑一台。
+    判错设备的点检结论比跑不起来更坏。
+    """
     serial = _device_serial(device)
+    if not serial:
+        raise DeviceError("拿不到这台设备的 adb serial，拒绝按默认设备跑（多设备时更糟：adb 会静默挑一台）")
     backend = AdbBackend(package=package, serial=serial, adb_path=adb_path, artifact_dir=artifact_dir)
     _release_uiautomation(backend, serial=serial)
     return backend
@@ -28,7 +35,7 @@ def open_backend(device: Any, *, package: str, artifact_dir: Path, adb_path: str
 def _device_serial(device: Any) -> str:
     try:
         return str(getattr(device.info(), "device_ref", "") or "")
-    except Exception:  # noqa: BLE001 - 设备句柄已经不能用了也不该让整条链起不来
+    except Exception:  # noqa: BLE001 - 取不到 serial 由调用方决定怎么报，这里不吞成假成功
         return ""
 
 
