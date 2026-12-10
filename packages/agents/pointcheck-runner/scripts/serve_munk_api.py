@@ -37,6 +37,26 @@ def register_runner_runtime() -> str:
     return f"MUNK_RUNNER=pointcheck：执行器={munk_runtime.RUNTIME_ID}（官方 local 本次不暴露）"
 
 
+def align_child_operation_home() -> str:
+    """把 MUNK_HOME 钉成 profile 根，让 API 派生的子进程和父进程看同一棵数据树（U9 的根因）。
+
+    父进程算路径走 `munk.user_data.munkai_home()`：没设 MUNK_HOME 时就是 profile 根，所以这条
+    对父进程是恒等操作。子进程走 CLI 入口 `cli.py:53` 的 `apply_default_home(WORKSPACE, cwd)`
+    → `<repo>/.munk`，而 `services/operations/launcher.py:41` 只透传 operation id/db、不透传
+    home，于是它按 `<repo>/.munk/assets/plans/...` 去找 plan 并报 not found（plan 其实在 profile
+    根下面）。设了 MUNK_HOME 之后子进程落进 `storage_mode.py:60` 的 ENV_OVERRIDE 分支，两棵树合一。
+    """
+    _bootstrap.bootstrap_repo_paths()
+    from munk.storage_mode import ENV_MUNK_HOME, default_profile_home
+    from munk.user_data import munkai_home
+
+    before = munkai_home()
+    if os.environ.get(ENV_MUNK_HOME):
+        return f"MUNK_HOME 已由外部设为 {os.environ[ENV_MUNK_HOME]}（父进程路径根={before}）"
+    os.environ[ENV_MUNK_HOME] = str(default_profile_home().resolve())
+    return f"子操作根目录已对齐：MUNK_HOME={os.environ[ENV_MUNK_HOME]}（父进程本来就用这一根）"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -46,6 +66,7 @@ def main() -> int:
     added = _bootstrap.bootstrap_repo_paths()
     print(f"sys.path entries added: {len(added)} (repo={_bootstrap.repo_root()})")
     print(register_runner_runtime())
+    print(align_child_operation_home())
 
     import uvicorn
 
