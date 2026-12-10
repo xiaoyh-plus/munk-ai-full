@@ -36,6 +36,8 @@ tmp/
 development-log/
 # Root-only: nested checkout used by sync_public_repo.sh (not apps/*/public).
 /public/
+# Root-only: report output of `python -m pointcheck.cli demo`.
+/out/
 
 # IDE / Local runtime data
 .trae/
