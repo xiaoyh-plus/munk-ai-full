@@ -342,6 +342,18 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.status, PASS)
         self.assertTrue(any("不计入通过率" in c.reason or c.verdict_source == MODEL for c in graded))
 
+    def test_model_uncertain_reason_does_not_claim_local_assertions_passed(self):
+        provider = MockProvider([
+            plan_json([{"id": "s1", "action": "tap", "find": "书架"}], ["书架"]),
+            json.dumps({"status": "UNCERTAIN", "reason": "仅提供文字列表，未见实际界面排版效果"}, ensure_ascii=False),
+        ])
+        result = runner_mod.run_request(request("图标清晰、排版正常"), backend(), provider, opts=opts())
+        graded = [c for c in result.checks if c.layer == "product"]
+        self.assertEqual([c.verdict_source for c in graded], [MODEL], "这一行必须走模型计分，否则测不到本次修的那条分支")
+        self.assertEqual(result.status, UNCERTAIN)
+        self.assertNotIn("全部通过", result.reason)
+        self.assertIn("仅提供文字列表", result.reason)
+
     def test_model_grade_failures_become_human(self):
         provider = MockProvider([
             plan_json([{"id": "s1", "action": "tap", "find": "书架"}], ["书架"]),

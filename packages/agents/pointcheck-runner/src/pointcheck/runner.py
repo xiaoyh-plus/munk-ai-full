@@ -290,9 +290,9 @@ def _fold(result: RunResult) -> None:
         result.status = UNCERTAIN
     else:
         result.status = PASS
-    local_reasons = [f"{item.subject} 实际 {item.actual}" for item in result.checks
-                     if item.verdict_source == LOCAL and item.layer == "product" and item.status != PASS]
-    result.reason = "；".join(dict.fromkeys(local_reasons)) or "本地断言全部通过"
+    reasons = [f"{item.subject} 实际 {item.actual}" for item in graded if item.status != PASS]
+    all_local = all(item.verdict_source == LOCAL for item in graded)
+    result.reason = "；".join(dict.fromkeys(reasons)) or ("本地断言全部通过" if all_local else "判定全部通过")
 
 
 def _finish(result: RunResult, provider, calls_before: int) -> RunResult:
