@@ -1,10 +1,10 @@
 ﻿编号,模块,目标页,入口,点检项,操作步骤,预期结果,断言类型,断言目标,期望值,提示
 001,WLAN,WLAN,android.settings.WIFI_SETTINGS,WLAN 页能看到当前连接的网络,入口直达,页面显示"WLAN",exists,WLAN,,不假设设置首页布局，每行自己到那一屏
-002,WLAN,WLAN,android.settings.WIFI_SETTINGS,WLAN 页有扫描列表入口,入口直达,页面显示"扫描",exists,扫描,,部分 ROM 写作"可用WLAN"或不显示，落空就按界面实际文字改期望值
+002,WLAN,WLAN,android.settings.WIFI_SETTINGS,WLAN 页有扫描列表入口,入口直达,页面显示"正在搜索网络",exists,正在搜索网络,,AOSP-16 WLAN 页用"正在搜索网络…"表示正在扫描，旧 ROM 写作"扫描"或"可用WLAN"，落空就按界面实际文字改期望值
 003,蓝牙,蓝牙,android.settings.BLUETOOTH_SETTINGS,蓝牙页能看到设备名,入口直达,页面显示"蓝牙",exists,蓝牙,,
 004,显示,显示,android.settings.DISPLAY_SETTINGS,显示页能调亮度,入口直达,页面显示"亮度",exists,亮度,,
 005,显示,显示,android.settings.DISPLAY_SETTINGS,显示页有深色模式入口,入口直达,页面显示"深色",exists,深色,,浅色/深色是 ZUI 用词，别的 ROM 可能只有"深色主题"
-006,声音,声音,android.settings.SOUND_SETTINGS,声音页能看到音量设置,入口直达,页面显示"音量",exists,音量,,
+006,声音,声音,android.settings.SOUND_SETTINGS,声音页能看到各通道的音量条,入口直达,页面显示"媒体音量",exists,媒体音量,,AOSP 声音页按通道命名（媒体/通话/铃声/通知/闹钟音量），没有单独叫"音量"的条目
 007,关于,关于手机,android.settings.DEVICE_INFO_SETTINGS,关于页能看到机型信息,入口直达,页面显示"型号",exists,型号,,
 008,跨页,关于手机,android.settings.DEVICE_INFO_SETTINGS,关于页不应串入 WLAN 页的内容,入口直达,该页不显示"WLAN",absent,WLAN,,跨页内容不串；接上一行同页跑，省一次复位
 009,导航,日期与时间,,不给入口能不能自己走到那一屏,从复位后的落点自己找进"日期与时间",页面显示"日期",exists,日期,,这一行故意空着入口，且目标页唯一，不会接上一行的屏：验的是真导航，不是白捡
