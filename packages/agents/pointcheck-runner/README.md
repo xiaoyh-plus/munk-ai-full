@@ -1,13 +1,17 @@
 # pointcheck —— 挂在 Munk 里的 Android 点检执行链
 
 一行点检表 = 一条 case。Munk 负责设备占用、复位、judge 判定、产物存储和页面；
-本包负责**读表 → 现场规划一次 → 本地文字定位走位 → 本地旁路判定 → 把证据写成 Munk judge 读得到的形状**。
+本包负责**读表 → 现场规划一次 → 本地文字定位走位 → 本地判定 → 把证据写成 Munk judge 读得到的形状**（最后一步不是"旁路存档"，见下一段）。
 
-判定归属（定过的，不要改）：最终结论由 Munk 的 LLM judge 出。本包的本地判定是**旁路**，
-只写进 `pointcheck_local_report.json` 和 `decision_trace.jsonl` 供下次迭代对比，
-`PointcheckRunnerRuntime` 返回的 `status` 是**执行状态**，不是点检结论。
+判定归属（定过的，不要改）：最终结论由 Munk 的 LLM judge 出，`PointcheckRunnerRuntime` 返回的 `status` 是**执行状态**，不是点检结论。
+但**"本地判定只是旁路"这句话 2026-12-17 已被证否**：`decision_trace.jsonl` 每行的 `result_summary` 会被 judge 原样切进 prompt
+（`packages/agents/judge-agent-runtime-local/src/munk_judge_local/evidence_builder_support.py:78-95`，只取最后 20 行、每行必须完整 JSON）。
+所以真实关系是：**judge 有署名权，但它不是独立观测者**，我们的断言文字会朝我们的结论倾斜。
+由此一条铁律：`runner.py` 里 `result.reason` 的措辞必须和 `result.status` 一致——写一句"本地断言全部通过"配 `UNCERTAIN`，等于让 judge 读到假话。
+回归：`tests/test_offline.py::test_model_uncertain_reason_does_not_claim_local_assertions_passed`。
+`pointcheck_local_report.json`（落 run 目录根，`munk_runtime.py:250-252`）仍然只用来对比两次跑的分歧。
 
-## 现在怎么实验这套系统（2026-12-07 现状）
+## 现在怎么实验这套系统（2026-12-17 现状）
 
 下面三条路都从仓库根目录起（`munk-ai-full/`），命令里的路径都是相对仓库根的。
 **先激活虚拟环境**：`python` 必须指仓库 `.venv` 里那个解释器，系统 PATH 上的 Python 没装 Munk 的依赖，
@@ -19,32 +23,47 @@
 $env:PYTHONIOENCODING = "utf-8"
 ```
 
+**macOS / Linux 上同一套东西**（2026-12-17 这台就是这么跑的，路径与参数完全一致，只是换 shell）：
+
+```bash
+source .venv/bin/activate                       # 激活后 python 就是仓库 .venv 的
+export PYTHONIOENCODING=utf-8                   # 非必需（mac 终端是 UTF-8），带着图个一致
+export MUNK_ADB_PATH="$HOME/Library/Android/sdk/platform-tools/adb"
+python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
+curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application/json' \
+  -d '{"app_id":"android-settings","plan_id":"<A2 打印的>","case_id":"004","package":"com.android.settings"}'
+```
+
+两个只有 Mac 才有的差别：① profile 根是 `~/Library/Application Support/MunkAI/`（config、plans、runs 都在那，不在仓库里）；
+② `serve_munk_api.py` 的启动横幅在重定向到文件时看不到——stdout 是块缓冲，不是补丁没挂上，用 `/v1/devices` 返 200 + `git status` 干净来判活。
+`MUNK_ADB_PATH` **在 macOS 上同样要设**：开发态布局找的是 `android-adb/macos/platform-tools/adb`（`src/munk/runtime_distribution/resolver.py:157`），仓里没带这份工具，不设它自己的设备发现照旧报错。本机实值是 `export MUNK_ADB_PATH="$HOME/Library/Android/sdk/platform-tools/adb"`（Android Studio 那份）。我们执行链的走位用 PATH 上的 adb，不设也能跑——那是另一回事，见下面"为什么要设"。
+
 ### 交接五条（换电脑 / 新会话接手时，先读这段）
 
-1. **现状一句话**：一条真机 case 已经完整跑通并出结论（2026-12-07，Munk judge `passed`，judge 烧 3,655 token），
-   执行链整体住在仓库 `packages/agents/pointcheck-runner/`。**但 web-ui 的 Run Plan / Run Case 两个按钮都点不动**，
-   原因是上游缺陷 U6/U7（不是我们挂载坏了），今天的单行入口是 `POST /v1/run/case`（见 A4）。
+1. **现状一句话**：**同一张表里已有 3 行端到端拿到 `passed`（004 亮度 / 005 深色 / 006 媒体音量），外加 1 行按规则该留给人的 `inconclusive`（010 排版错位）**，
+   设备是本机 Android 16 模拟器 `emulator-5554`（2026-12-17，judge `tool_budget: 0`，单行 judge 3.9K–4.1K token、整发 22–25 s）。
+   执行链整体住在仓库 `packages/agents/pointcheck-runner/`。
+   已知的跑不了的两档：**007/008**（关于页永不 idle，12-09 定为"跳过/换设备"）；**009**（AOSP-16 的 `input text` 打不进中文，见 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"）。
+   web-ui 侧：Run Plan 仍必挂（U6 未修，不烧 token），Run Case 已由 P9 接口侧根治能点；**单行最可控的入口仍是 `POST /v1/run/case`（A4）**。
 2. **读的三份，按顺序**：本节（三条路和全部命令）→ 同目录 `ENVIRONMENT.md` 的"换机器时的已知约束"和"换机器后能不能接着做"
-   → 仓库根 `LOCAL_PATCHES.md`（P1–P7 补丁、U1–U7 缺陷，每条带 file:line 证据）。
-   **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1` 的自检结果为准。
-3. **不在仓里、必须问人的三样**：① 模型通道（我们这台实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
-   以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的 SSH 公钥
-   重新加到 GitHub 才推得动；③ `%LOCALAPPDATA%\MunkAI\config\config.yaml` 里的 `local.agents.judge.tool_budget: 0`
-   是**为省额度设的，不是选定的默认值**，正式用要回上游的 2。
+   → 仓库根 `LOCAL_PATCHES.md`（P1–P14 补丁、U1–U9 缺陷，每条带 file:line 证据）。
+   **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1`（macOS/Linux 用 `check_env.sh`）的自检结果为准。
+3. **不在仓里、必须问人的三样**：① 模型通道（实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
+   以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的公钥
+   重新加到 GitHub 才推得动；③ Munk profile 根的 `config/config.yaml` 里 `local.agents.judge.tool_budget: 0`
+   （Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Support/MunkAI/`）是**为省额度设的，不是选定的默认值**，
+   正式用要回上游的 2；12-17 的实测代价是"judge 不再补读屏"，短行未见质量损失，复杂行仍未测（P7）。
 4. **他定过、不要自己改主意的规矩**：一次只跑一行，绝不点整表；落点是 WLAN 屏的行不走公网通道；
-   判定严格按表里原文，对不上先改那一行而不是改代码；最终结论归 Munk 的 judge，我们的本地判定只是旁路；
+   判定严格按表里原文，对不上先改那一行而不是改代码；最终结论归 Munk 的 judge，**但本地断言的文字会进 judge 的 prompt，所以它的措辞必须自洽**（见顶部判定归属）；
    **不许为了省 token 做降级或多余操作**；任何上游改动都要登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
    能用离线回归（Route C）验掉的事，不要花钱发模型请求。
 5. **还悬着的决定，摆给他选，别替他定**：
    - U6（run plan 必挂）改不改：我们 launcher 里 monkey-patch / 改上游那三行 kwargs / 不修只用单行入口；
-   - U7（`platform=all` 设备接口 500）改哪侧：**已按"上游 per-factory try/except"根治（P9）**，前端把 `'all'`
-     换成明确平台那半边也留着（Case 详情页，P8）；
-   - 入口列已废弃，但 `src/pointcheck/munk_runtime.py:320` 那条 `launch_entry` 还要不要留；
-   - 两处 npm 锁留不留（仓库原本是 pnpm）：`apps/web-ui/package-lock.json` 已随 e2c8f9c 入库（7,376 行），
-     `sidecars/recording-bridge-local/package-lock.json` 是 12-10 建录屏 sidecar 时新出的（180 KB），**未提交**——
-     要么两处一起进、以后前端全走 npm，要么两处都撤，不要只留一半；
+   - 表里"入口"列已废弃，但 `src/pointcheck/munk_runtime.py:320` 那条 `backend.launch_entry(...)` 还要不要留；
    - `src/pointcheck/config.example.json` 里引用了一个内网交接文档的 id，公网仓要不要脱敏；
-   - 根 `README.md` 顶部指向我们这段，是长期留还是交付前撤掉。
+   - 根 `README.md` 顶部指向我们这段，是长期留还是交付前撤掉；
+   - **要不要给规划器摘掉 `type` 能力**：AOSP-16 打不进中文（009），要么声明里去掉 `type`，要么上 uiautomator2 输入通道——12-17 定的是"先不修，等 u2"（任务 #24），但**声明与设备能力的错配还留在那儿**，下一台非 AOSP-16 的机器上行为会不一样。
+   - 已结的：U7（`platform=all` 设备接口 500）由 P9 接口侧根治，P8 那个前端绕法 12-09 已回退；两处 npm 锁（`apps/web-ui` 与 `sidecars/recording-bridge-local`）都已入库，前端走 npm。
 
 ### 0. 一次性前置（换机器才需要重复）
 
@@ -155,19 +174,20 @@ app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由�
 # 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
 $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P5/P6/P7 还在不在，10 项
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1/P5/P6/P7/P11/P12/P14 还在不在，25 项（0 failure，2026-12-17 实跑）
 cd packages/agents/pointcheck-runner
-python -m unittest discover -s tests -t tests        # 71 条
+python -m unittest discover -s tests -t tests        # 74 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
+**2026-12-17 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 25 项 0 failure、`unittest` 74 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。
 
 ### 读结果时的四条边界
 
 1. **一次只跑一行**，不要点整表 plan：judge 无条件跑，行数直接乘额度。
 2. **落点是 WLAN 页的行不要走公网通道**——那一屏可见文字里有十几个周边 Wi-Fi 名。演示优先用显示/声音那几行。
-3. **结论以它的 judge 为准**，我们的本地判定只是旁路（写 `pointcheck_local_report.json` 和
-   `decision_trace.jsonl`，后者只有最后 20 行且按整行 JSON 解析），用来对比两次跑的分歧。
+3. **结论以它的 judge 为准**，但**不是"我们的判定只是旁路"**：`decision_trace.jsonl` 的 `result_summary` 会进 judge 的 prompt（顶部那段），
+   `pointcheck_local_report.json` 才只是对比用（trace 只有最后 20 行且按整行 JSON 解析）。
 4. **对不上先改那一行，不是改代码**：判定严格按表里原文，表写得含糊就判得含糊，把匹配到的文字摊在报告里让你看到依据。
 
 ## 目录
@@ -199,15 +219,23 @@ C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度�
 
 ## 不进版本库
 
-- `<repo>/.munk/pointcheck/`（日志、截图、模型通道诊断）——上游 `.gitignore` 已忽略 `.munk/`。
+- `<repo>/.munk/pointcheck/`（Route B/C 的日志、截图、模型通道诊断，`scripts/_bootstrap.py:32`）——上游 `.gitignore` 已忽略 `.munk/`。
+  Route A 挂在 Munk 上时我们的 `pointcheck_local_report.json` 落 **Munk 的 run 目录根**（profile 树里，同样不在仓），`_bootstrap` 那条路只是没被走到。
 - 真实点检表：里面是 App 内部文案；截图像素里有附近 WLAN 名。仓库内只放自造样例。
-- 模型通道凭据：由使用者在 Munk 的设置页里填，落 `%LOCALAPPDATA%\MunkAI\config\config.yaml`，
+- 模型通道凭据：由使用者在 Munk 的设置页里填，落 profile 根的 `config/config.yaml`
+  （Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Support/MunkAI/`），
   不进仓库、不进离线包。`src/pointcheck/config.example.json` 只有形状，没有值。
 
 ## 已验证 / 仍是纸面
 
-已在本机真机验过：一行点检通过 Munk 的 web-ui 跑通（我们的执行器 + 它的 judge，结论 `passed`，
-judge 独立引用了屏上节点文字）；截图进图集、证据进证据面板的产物形状；`ScriptedProvider` 零 token 全链。
+已在本机真机验过（2026-12-17，emulator-5554 / Android 16 / zh-Hans，`tool_budget: 0`）：
+**同一个 plan 里三行端到端 `passed`（004 亮度 / 005 深色 / 006 媒体音量，整行 3.9K–4.1K token、22–25 s）+ 一行 `inconclusive`（010 主观排版行，6.0K / 32.6 s）**；
+真实模型产出的规划（不再是脚本回放）；`judge_result.reason` 里既看得到它自己按 `screen_frame` 节点匹配出的原文（"两个『亮度』文本节点（n17、n20）"），
+也看得到它直接复述我们的断言（"本地断言已确认 exists(亮度) 通过"）——**倾斜是真的，"judge 独立"这句作废**；
+截图进图集、证据进证据面板、`pointcheck_local_report.json` 落 run 目录根的产物形状；
+表里改一行措辞（006 的期望值）就让同一条 run 由红转绿，且不动代码；P11/P12 两个开关在真实非 passed 行上确实没追子操作。
 
-未验证：真实模型产出的规划质量（上面那次走的是脚本回放，prompt 等于没测）；整表耗时；
-换 App / 换 ROM 后文字定位是否照样够用；可逆写行的还原语义（分类定过，代码没有）。
+未验证：真实多行连续跑的稳定性（`order_for_reuse` 接屏在真机上还没验过）；整表耗时；
+换 App / 换 ROM 后文字定位是否照样够用；可逆写行的还原语义（分类定过，代码没有）；
+需要打字的行（009 已实测死在 AOSP-16 的 `input text`，等 uiautomator2 输入通道）；
+budget=2 下复杂行是否真能靠补读屏翻案；**`_fold` 那句 reason 修好后在真机上还没重跑过一条模型计分行**（010 那发跑在修复之前，当时 sidecar 里仍是 `UNCERTAIN` + "本地断言全部通过"，只有离线用例覆盖新分支）。

@@ -113,8 +113,12 @@ git format-patch v0.34.1 -o patches/
 - **落位事故的实测记录（2026-12-06）**：上面这行第一次是插在 `class JudgeRuntimeService` 体内的，`def judge()` 因此变成嵌套函数，真机 run 报 `'JudgeRuntimeService' object has no attribute 'judge'`。现该helper 在类定义之前（模块级）。换基线重新打补丁时，务必 `python -c "import ast;..."` 或直接断言 `"judge" in vars(JudgeRuntimeService)`，别只看 diff。
   - `src/munk/config/schema.py:41` `AgentModelConfig` 增 `tool_budget: int | None = None`
 - 症状/动机：上一条真机 run 的 judge 转录是 2 请求 2 响应：13,007 + 13,615 input，`cached_input_tokens` 全 0（百炼没有给回前缀缓存）。多出来的那一轮只新增 608 token 内容（tool 返回 1,587 字符），代价是把整段 prompt 连同一张 74,581 字节、与 runner 同一 sha256 的截图重发一遍——13,615 ≈ 单行 33,753 的 **40%**。judge 占单行 79%，这是唯一能把单价本身压下来的改动。
-- 改动：给 judge 一个"读工具轮数"开关，`0` 表示只出一次模型请求。默认仍是 2，上游行为不变。我们的生效配置在 `%LOCALAPPDATA%\MunkAI\config\config.yaml` 的 `local.agents.judge.tool_budget: 0`（放 local 层，避免随 shared 层同步出去）。judge 首轮 prompt 已含 `[PRIMARY_EVIDENCE]` 摘要与终点截图，短行不需要再读一次。
-- 代价（未测）：关掉后 judge 无法补读 `read_step_screen`/`read_step_screenshot`，复杂行的 inconclusive 比例可能上升。开回 2 只改一行配置。
+- 改动：给 judge 一个"读工具轮数"开关，`0` 表示只出一次模型请求。默认仍是 2，上游行为不变。我们的生效配置在 Munk profile 根的 `config/config.yaml`（Windows：`%LOCALAPPDATA%\MunkAI\config\config.yaml`；macOS：`~/Library/Application Support/MunkAI/config/config.yaml`）的 `local.agents.judge.tool_budget: 0`（放 local 层，避免随 shared 层同步出去）。judge 首轮 prompt 已含 `[PRIMARY_EVIDENCE]` 摘要与终点截图，短行不需要再读一次。生效性先零成本验过：`packages/agents/pointcheck-runner/scripts/replay_judge.py` 的 dry-run 打印 `judge tool_budget in effect: 0`，且重建 prompt 与线上那份 9,047 字符逐字一致。
+- **代价（2026-12-17 模拟器实测，补上原先的"未测"）**：budget=0 下四行的 `result.json.token_usage`（整行，含我们规划那一发）与端到端耗时（run 目录 `run.log` → 最后一个产物的 mtime）分别是
+  - 004 `passed` 3,899 tok（judge 3,215 / 规划侧 684）· 24.5 s；005 `passed` 4,000（judge 3,290）· 24.3 s；006 `passed` 4,051（judge 3,398）· 22.7 s；010 `inconclusive` 6,002（judge 4,659，另 3 发是我们自己的规划 + 看图判）· 32.6 s。
+  - 对照 12-10 那次 budget=2 的同表单行（`run_20261210_102202_741126_0651c9dd`）：**23,829 tok / 40.07 s**（`diagnostics.started_at→finished_at`；judge 自己占 23,217 / 4 请求）。
+  - 也就是**单价约 5.9×、整发耗时约 1.7×**，且这四行里没有一行是因"读不到屏"而 inconclusive——010 本来就是表里写了主观词、按规则必须留给人。`judge_tool_calls.json` 全为 `[]`，符合 0 轮的预期。
+  - 结论：对"短行 + 终点截图足够"的点检，关工具轮没看到判定质量损失；复杂行（多屏对比、要回看中间帧）仍未测。需要时只改一行配置开回 2。
 - 换基线时的判定方法：`grep -rn "DEFAULT_JUDGE_TOOL_BUDGET" packages/agents/judge-agent-runtime-local`；若上游已把 tool_budget 放进 judge 配置段则本条作废。
 
 ### P8 Case 详情页的设备下拉改按当前 app 的平台查（U7 的前端绕法，已回退）
@@ -160,8 +164,9 @@ git format-patch v0.34.1 -o patches/
 - 改动二（开关，默认关）：把 `post_run_child_operations._run_optimize_child_if_needed` 这个模块全局换成同签名的 no-op——`run_case_completion_hooks` 在 :28 就是按名字调它的。开回来：`MUNK_OPTIMIZE_POST_ACTION=1` 重启。上游**没有**这个开关（`OptimizeCasePolicy.should_trigger` 只看 judge 写的 `needs_optimization`，见 `policy.py:14-29`）。
 - 影响面：只影响"judge 认为该优化时是否自动追一条 `optimize_case` 子操作"。判定、产物、时间线、页面都在 hooks 之前写完，逐字不变；`_run_knowledge_post_action_if_needed` 那条仍由 P11 单独管，两个开关互不影响。⚠️ **`align_child_operation_home()` 不只作用于 optimize**：任何由 API 派生的 CLI 子进程（例如 `detach=true` 提交的 run）都会跟着落到 profile 根。**副作用**：在这台机器上从 serve 里派生的命令再想用 `<repo>/.munk` 那棵 workspace 树，得显式给 `MUNK_HOME`；直接开终端敲 `munk` 不受影响（serve 的进程环境不外泄）。
 - 验证（本机，零模型调用）：**行为级**——一次性脚本拿今天 006 真实的 `result.json` 走一遍（脚本落在 `/tmp`，跑完即弃，可复现的部分见下一条）：`verdict=failed`、`build_optimize_trigger_candidate` 非空、`OptimizeCasePolicy().should_trigger()` **本应 True**、`should_trigger_knowledge_post_action()` 本应 True（条件全中，说明封得住不是因为"本来就不会触发"）；补丁后 `run_case_completion_hooks()` 调用后 `operations` 分组计数逐字不变（`optimize_case` 2 / `knowledge_post_action` 2 / `run_case` 6）。根目录那条是双向对照：不设 `MUNK_HOME` 时子进程入口算出 `assets_root=/Users/xiaoyh/Desktop/munk-ai-full/.munk/assets` 且 plan `exists=False`（复现 U9 报错），设成 profile 根后 `assets_root=/Users/xiaoyh/Library/Application Support/MunkAI/assets` 且 **plan `exists=True`**。
-- 可复现的检查：`scripts/verify_upstream_patches.py` 新增 `check_post_run_child_switches()` 六条断言（两个开关设 1 时不替换 / 默认态确实换掉了 hooks 模块全局 / 外部显式 `MUNK_HOME` 不被改写 / 钉完 `munkai_home()==default_profile_home()`），全量 → **18 PASS、0 failure**。它验的是"挂对了地方"，不重发真实 result。
-- 生效确认：serve 10:40:30 重启，`/tmp/munk_serve.log` 连打四行（runner 挂载 / post action 关闭 / 根目录对齐 / optimize 关闭），`GET /v1/devices` 200 且两台设备在位。**下一行非 passed 的 run 要顺手复验**：`operations` 里 `optimize_case` 必须仍是 2、详情页不再挂红叉。
+- 可复现的检查：`scripts/verify_upstream_patches.py` 新增 `check_post_run_child_switches()` 六条断言（两个开关设 1 时不替换 / 默认态确实换掉了 hooks 模块全局 / 外部显式 `MUNK_HOME` 不被改写 / 钉完 `munkai_home()==default_profile_home()`）。全量在 P13/P14 入库后是 **25 PASS、0 failure**（2026-12-17 这台 macOS 重跑）。它验的是"挂对了地方"，不重发真实 result。
+- 生效确认：serve 10:40:30 重启，`/tmp/munk_serve.log` 连打四行（runner 挂载 / post action 关闭 / 根目录对齐 / optimize 关闭），`GET /v1/devices` 200 且两台设备在位。
+- **非 passed 行的复验（2026-12-17，模拟器，真发的那五发）**：当天 5 条 `run_case` 里有 **010 `inconclusive`（judge 亲笔 `needs_optimization: true`）和 009 `failed`**，条件全中；跑完后 `operations.sqlite3` 的分组计数仍是 `optimize_case` **2** / `knowledge_post_action` **2** / `run_case` **11**（12-10 那次的基线是 2/2/6）。两个开关在真实非 passed 行上兜住了，没追子操作、详情页也没再挂 U9 那个红叉。
 - 换基线时的判定方法：`grep -n "_run_optimize_child_if_needed\|MUNK_HOME" packages/agents/pointcheck-runner/scripts/serve_munk_api.py`；若上游给 optimize 加了配置开关（`local.agents.*` 或请求字段）就把本条的改动二换成官方开关，改动一仍要保留——除非上游让 `launcher.py` 透传父进程 home（查 `grep -n "OPERATION_DB_ENV" src/munk/services/operations/launcher.py` 那几行是否多了 `ENV_MUNK_HOME`）。
 
 ### P11 暂时关掉自动追加的 knowledge_post_action 子操作（U8 的成本半边）
@@ -322,7 +327,7 @@ packages/agents/pointcheck-runner/
 ├── PLAN.md / ENVIRONMENT.md
 ├── src/pointcheck/         model table plan ui check runner backend provider report cli
 │                           + munk_backend munk_runtime + fixtures/
-├── tests/test_offline.py   71 条离线回归（含 MunkArtifactShapeTests）
+├── tests/test_offline.py   74 条离线回归（含 MunkArtifactShapeTests）
 ├── scripts/                _bootstrap.py（仓库根与 sys.path 的唯一来源）+ 7 个入口脚本
 ├── env/                    uv.lock 生成的 constraints 与对齐清单（换机器重建用）
 ├── tables/                 模板与自造样例，不含真实点检表
@@ -341,6 +346,7 @@ packages/agents/pointcheck-runner/
 - 命名空间包：`sys.path` 必须是**字符串**条目。`src/munk/__init__.py` 用 `pkgutil.extend_path`，塞 `Path` 对象会让 `munk.running` 找不到（本机踩过）。
 - 证据契约（真机实测，形状错了 judge 就当没有）：
   - `decision_trace.jsonl` 按行切证据、只取最后 20 行、每行必须是完整 JSON（`evidence_builder_support.py:78-91`）；行内 `result_summary` 才是给 judge 读的那句话，判定类记录要放最后。
+  - ⚠️ **由此推出的一条口径纠正（2026-12-17）**："本地判定只是旁路、不进 judge"这句话不成立。上面那条注入路径意味着**我们 `_fold` 出来的本地断言文字就是 judge prompt 的一部分**，它会朝我们的结论倾斜。真实归属是：judge 有最终署名权，但它不是独立观测者。这也是为什么那天必须修 `runner.py:293` 的自相矛盾（本地 `UNCERTAIN` 行却在 `reason` 里写"本地断言全部通过"）——那句假话会被原样喂给 judge。回归测试：`tests/test_offline.py::test_model_uncertain_reason_does_not_claim_local_assertions_passed`。
   - `runner_history.json` 顶层是**数组**，元素字段 `step_index` / `action_type` / `outcome_summary`（同文件 :131-148）。
   - 屏面文字要写成 `observation/frames/step_NNNN.json`，字段 `tree_nodes[].{text,content_desc,resource_id,class_name}`，judge 会用它自己做 `focus_hits`（`evidence_builder_observation.py:36,160-181`）——这样它是按 case 原文匹配，而不是抄我们的结论。
   - 图集只认 `screenshots/raw|annotated`（`/artifacts/{id}/children` 返回 `image_directory`）；PNG 放进 `observation/frames` 页面上一条都看不到，该目录的 children 接口直接 unsupported。
@@ -390,4 +396,11 @@ A960 的抓取通道当天从"全废"变成"通"：`exec-out screencap -p` 和 `
 - **一个会把人带偏的现象**：复位期间 monkey 挂住那一分多钟里屏幕会落进 PAX 屏保，此时 `mCurrentFocus` 是 `com.paxsz.screensaver/android.service.dreams.DreamActivity`，而 `topResumedActivity` 已经是 settings。我们 `backend.py:30-37` 的 `ACTIVITY_QUERIES` 把 `mCurrentFocus` 放在第一条，所以 `current_activity()` 在这种时刻会报屏保而不是真正的活动页——判断"有没有进到目标页"要看 `topResumedActivity`，别信这个返回值。
 - **A960 逐行 0-token 预检（2026-12-09，直接调 `AdbBackend._dump_xml` + `_nodes`，不发模型请求）**：003 蓝牙 3.48s / 48 节点 / 命中『蓝牙』✓；006 声音 3.51s / 59 节点 / 命中『音量』✓（媒体音量、铃声音量…）；009 日期与时间 3.47s / 54 节点 / 命中『日期』✓（含"2026年12月9日"）；004/005 当时读到的还是上一行的蓝牙屏面（就是上面那个入口洞）。所以第一个 green 应该从 **003 或 006** 里挑，而不是继续点 007。
 - 复测命令（只读，零 token）：`adb exec-out screencap -p > /tmp/x.png`、`adb shell uiautomator dump --windows /sdcard/p.xml`、`adb shell input keyevent 4` 前后对比 `dumpsys window | grep mCurrentFocus`、`adb shell dumpsys activity top | grep ProgressBar`。
+
+#### AOSP-16 的 `input text` 打不了中文（2026-12-17 实测，009 那发 `failed` 的真因）
+
+- 命令级复现（零 token，同机同 emulator）：`adb -s emulator-5554 shell input text "test"` → rc=0；`adb -s emulator-5554 shell input text "日期"` → **rc=255** + `java.lang.NullPointerException: Attempt to get length of null array at com.android.server.input.InputShellCommand.sendText(InputShellCommand.java:393)`。**这是 ROM 侧的实现洞**（AOSP-16 的 `input text` 只吃 ASCII），不是我们的 adb 写法，也不是上游缺陷。
+- 归因有一半在我们自己：`backend.py:39` 的 `TEXT_SAFE` 白名单显式放行了 `一-鿿`（`\u4e00-\u9fff`），`backend.py:18` 的 `CAPABILITIES` 又对规划器声明了 `type`，所以**规划器选打字步骤是合法的**，然后死在设备上。要么从能力声明里摘掉 `type`（规划器就不会走这条路），要么换成能写中文的通道（`am broadcast` / IME / uiautomator2）——两条都是改动执行语义，不是今天该顺手做的。
+- 失败形状（run `run_20261217_165351_090805_2bc46040`，009 导航行，emulator-5554）：`DeviceError` 是硬中止 → `steps_completed=0`、`decision_trace.jsonl` 与 `llm_transcript.jsonl` 都是 **0 字节**、`runner_history.json` 空数组、`observation/frames` 空目录、**`pointcheck_local_report.json` 根本没写**（我们的 sidecar 在收尾才落盘）。judge 只剩 `supporting_evidence_ids:["execution"]` 一条证据，出 `verdict=failed`，`result.json` 和 `judge_result.json` 的 `token_usage` 均为 null。也就是说这一行既没拿到结论，也没留下可复盘的规划内容——想追规划质量得靠重放，光看 run 目录看不到它选了打字。
+- **决策（2026-12-17，用户定的）：先不修，等换 uiautomator2 输入通道再测打字类行**（对应任务 #24）。在那之前，表里凡是"必须输入中文才能到目标页"的行都属于跑不了，不要靠改期望值绕过去——009 的期望值本身没问题，它输在怎么走。
 

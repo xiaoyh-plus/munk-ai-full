@@ -7,12 +7,12 @@
 
 | 项 | 级别 | 要求 | 缺失后果 |
 |---|---|---|---|
-| Python | 必需 | 3.10–3.12，带 pip 与 venv | 无法启动。上游以 3.10.20 构建发布，≥3.13 不在其测试矩阵内（本机 `.venv` 是 3.13.15，我们这条链实测跑通：web-ui 一行真机 + 71 条离线回归，但只覆盖到我们用的那几个模块，别当成上游全量兼容） |
+| Python | 必需 | 3.10–3.12，带 pip 与 venv | 无法启动。上游以 3.10.20 构建发布，≥3.13 不在其测试矩阵内。两台实测：Windows 那台的 `.venv` 是 3.13.15，我们这条链跑通（web-ui 一行真机 + 全量离线回归），但只覆盖用到的那几个模块，别当成上游全量兼容；macOS 这台按 3.12.16 建，在官方区间内（2026-12-17：74 条离线回归全绿 + 三行真机 `passed`） |
 | 磁盘 | 必需 | 目标分区 ≥ 3 GB | opencv / onnxruntime / pydantic-ai 装不下 |
 | PyPI 可达 | 必需 | 直连或镜像（`PIP_INDEX_URL`） | 第三方依赖装不上 |
 | munk 源码 | 必需 | 基线 v0.34.1，含 26 个 munk 项目 | `munk-*` 在 PyPI 上不存在，只能从源码可编辑安装 |
 | LLM 端点 + 配置 | 必需 | OpenAI 兼容端点可达；`config.yaml` 有 base_url / model / api_key | 计划、执行、判定全部不可用 |
-| adb + 已授权设备 | 条件必需 | platform-tools（上游钉 37.0.0）；手机开 USB 调试并授权 | 只影响真机链路；离线判定点评测不需要。**另外两件事**：① Munk 自己的设备列表找的是仓库内 `android-adb/<os>/platform-tools/adb`，本机没有这份平台工具，起服务前要 `MUNK_ADB_PATH` 指到真 adb（`cmd /c where adb`），否则 `/v1/devices?platform=android` 报 `[WinError 2]`；我们的执行链用 PATH 上的 adb，不受这条影响。② `adb devices` 显示 `unauthorized` 时必须先在设备上点"允许 USB 调试"，页面设备列表会是空的 |
+| adb + 已授权设备 | 条件必需 | platform-tools（上游钉 37.0.0）；手机开 USB 调试并授权 | 只影响真机链路；离线判定点评测不需要。**另外两件事**：① Munk 自己的设备列表找的是仓库内 `android-adb/<os>/platform-tools/adb`（`src/munk/runtime_distribution/resolver.py:154-161`），本机没有这份平台工具，起服务前要 `MUNK_ADB_PATH` 指到真 adb（Windows：`cmd /c where adb`；macOS 本机：`$HOME/Library/Android/sdk/platform-tools/adb`），否则 `/v1/devices?platform=android` 报 `[WinError 2]` / 找不到文件；我们的执行链用 PATH 上的 adb，不受这条影响。② `adb devices` 显示 `unauthorized` 时必须先在设备上点"允许 USB 调试"，页面设备列表会是空的。**模拟器也算设备**：`emulator-5554` 出现即已授权，不需要这步 |
 | Node + npm | 可选 | Node ≥ 20 | 只影响浏览器里的 web-ui 报告页；对应路由返回 503，API 与判定不受影响 |
 | iOS / Xcode | 不需要 | — | 只做 Android 点检 |
 | uv / pnpm | 不需要 | — | 上游用它们打独立运行时包，源码开发用 pip + npm 足够 |
@@ -51,6 +51,9 @@ bash scripts/setup.sh
 - **补丁是否还需要**：换基线后先核对 `LOCAL_PATCHES.md` 的 P1（Windows 关闭崩溃）、P2（judge runtime 注册冲突）、P3（录屏桥阻塞 serve），可能在新基线已不存在。
 - **许可证**：`License.txt` 为 Apache-2.0；`pyproject.toml` 里的 AGPLv3 classifier 是上游元数据笔误，不构成许可障碍。
 - **控制台编码**：Windows 默认 GBK，脚本内已强制 UTF-8；手工跑 CLI 出现编码报错时设 `PYTHONIOENCODING=utf-8`。
+- **执行设备**：这台 macOS 上唯一端到端跑通过的执行面是本机 **Android 16 模拟器**（`emulator-5554`，`persist.sys.locale=zh-Hans-CN`，一行 22–25 s）；PAX A960 的观测/注入通道是 EMM 侧可动的策略（12-09 当天从"全废"变"通"），M9200 直接拒注入。换机器后先做三件零 token 的事：`adb devices`、`adb exec-out screencap -p > /tmp/x.png`、`adb shell uiautomator dump --windows /sdcard/p.xml`。
+- **AOSP-16 的 `adb shell input text` 打不进中文**（rc=255，`InputShellCommand.sendText:393` NPE，本机实测 ASCII 通 / CJK 不通）：需要打字的行会硬中止在 `type_text`，本地报告与 trace 都不落盘。细节与决策在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
+- **模拟器要切成简体中文**：默认 en-US 时屏面是 `Wi‑Fi`（中间 U+2011）、`Media volume`，表里的中文断言一条都不命中。
 - **公司 LLM 网关**：若要求自定义签名头，先试配置里的 `extra_headers`；仅当签名值是静态串时可用，HMAC/时间戳类签名需要上游支持。
 
 ### 换机器后能不能接着做（2026-12-08）
@@ -59,13 +62,13 @@ bash scripts/setup.sh
 
 | 东西 | 在新机器上的来源 |
 |---|---|
-| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、71 条测试） | 在仓里，clone 就有 |
-| 上游 P1–P7 补丁 + U1–U7 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据） | 在仓里 |
+| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、74 条离线回归） | 在仓里，clone 就有 |
+| 上游 P1–P14 补丁 + U1–U9 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据） | 在仓里 |
 | `apps/web-ui` 前端源码与 `package-lock.json` | 在仓里 |
 | Python 虚拟环境 `.venv` | **不在**——跑 `setup.ps1`（先 `-DryRun`）重建 |
 | `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; npm run build` |
 | 录屏 sidecar：`sidecars/recording-bridge-local/` 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | **不在**（前两个 gitignore，`server.bin` 是显式下载的）——**不用录屏就整段跳过**。要用按 `LOCAL_PATCHES.md`"运行期依赖"第 5 条三步走（npm install → tsc → `fetch-scrcpy-server 3.3.3`），P14 让它不再要求 pnpm；起服务时 node 要么在 PATH 上，要么 `MUNK_NODE_BIN` 指绝对路径（本机 Node 不在 PATH） |
-| 模型通道（base_url / model / api_key）与 `local.agents.judge.tool_budget: 0`，在 `%LOCALAPPDATA%\MunkAI\config\config.yaml` | **不在**，也不该进仓——新机器要手填一次 |
+| 模型通道（base_url / model / api_key）与 `local.agents.judge.tool_budget: 0`，在 profile 根的 `config/config.yaml`（Windows `%LOCALAPPDATA%\MunkAI\`；macOS `~/Library/Application Support/MunkAI/`） | **不在**，也不该进仓——新机器要手填一次 |
 | A2 导入出来的 plan（`%LOCALAPPDATA%\MunkAI\assets\plans\android-settings\plan_*.json`） | **不在**——重跑 A2 即可，但会得到一个**新的 plan_id** |
 | 历史 run 与产物（`%LOCALAPPDATA%\MunkAI\runs\*`） | **不在**——只能当留档，新机器不复现 |
 | Route B 用的 `<repo>/.munk/assets/plans/android-settings/smoke.json` 和它的日志/截图 | **不在**（gitignore）——要么按 fixtures 重建，要么直接走 Route A |
