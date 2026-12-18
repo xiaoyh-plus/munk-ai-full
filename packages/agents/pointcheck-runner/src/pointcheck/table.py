@@ -1,18 +1,21 @@
-"""点检表读取：CSV 进，Request 出。
+"""点检表读取：CSV / xlsx 进，Request 出。
 
 一行 = 一个点检项。列名走别名表，人手写的表叫法不统一也能读；
-真正缺列（没有"预期结果"）会在警告里说明，而不是悄悄当成空判定。
+表头不在第一行（上面压着一行大标题）也能找到——找不到就直接拒，
+不导出一串"第 2 行 / 第 3 行"的空壳 plan。
 "目标页"只用来决定执行顺序和能不能复用上一次的屏，不参与判定。
 """
 from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import re
 from pathlib import Path
 
 from pointcheck.check import Assertion
 from pointcheck.model import Request
+from pointcheck.xlsx import looks_like_xlsx, sheet_rows
 
 COLUMN_ALIASES = {
     "case_id": ("编号", "用例编号", "case_id", "id"),
@@ -45,38 +48,110 @@ def json_dumpable(row: dict[str, str]) -> str:
                       ensure_ascii=False, sort_keys=True)
 
 
-def load_requests(path: Path, *, target_package: str = "") -> tuple[list[Request], list[str]]:
-    with Path(path).open(encoding="utf-8-sig", newline="") as handle:
-        rows = [row for row in csv.reader(handle) if any(cell.strip() for cell in row)]
-    if not rows:
-        return [], ["表是空的"]
+# 中文 Windows 上 Excel「另存为 CSV」交出来的是 ANSI(GBK)、不带 BOM：只按 UTF-8 读不会抛错，
+# 只会把整表读成乱码然后按"没有预期结果列"糊弄过去，所以先试 UTF-8、再退 GBK。
+TABLE_ENCODINGS = ("utf-8-sig", "gbk")
 
-    header = [name.strip().lower() for name in rows[0]]
+# 只在表的头几行里找表头：再多就说明这不像一张点检表
+HEADER_SCAN_ROWS = 10
+# 整表行数到这个量级就提醒一次单价，不是拦人——跑不跑由人定
+COST_WARNING_ROWS = 50
+
+FIELD_LABELS = {field_name: aliases[0] for field_name, aliases in COLUMN_ALIASES.items()}
+
+
+class TableFormatError(ValueError):
+    """表头认不出来。这种情况导进去的一定是个空壳 plan，所以直接拒。"""
+
+
+def decode_table(raw: bytes) -> str:
+    for encoding in TABLE_ENCODINGS:
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeDecodeError(TABLE_ENCODINGS[-1], raw, 0, len(raw), "既不是 UTF-8 也不是 GBK")
+
+
+def csv_rows(text: str) -> list[list[str]]:
+    # 空行原样留着：行号要和表里对得上，否则警告里说的"第 7 行"人找不到
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+def load_requests(path: Path, *, target_package: str = "") -> tuple[list[Request], list[str]]:
+    return requests_from_bytes(Path(path).read_bytes(), target_package=target_package)
+
+
+def requests_from_bytes(raw: bytes, *, target_package: str = "") -> tuple[list[Request], list[str]]:
+    """字节进（页面上传只有字节，没有路径），Request 出。.xlsx 靠 zip 头认，不看扩展名。"""
+    if looks_like_xlsx(raw):
+        rows = sheet_rows(raw)
+    else:
+        rows = csv_rows(decode_table(raw))
+    return parse_rows(rows, target_package=target_package)
+
+
+def parse_requests(text: str, *, target_package: str = "") -> tuple[list[Request], list[str]]:
+    return parse_rows(csv_rows(text), target_package=target_package)
+
+
+def header_index(row: list[str]) -> dict[str, int]:
+    names = [name.strip().lower() for name in row]
     index: dict[str, int] = {}
     for field_name, aliases in COLUMN_ALIASES.items():
         for alias in aliases:
-            if alias.lower() in header:
-                index[field_name] = header.index(alias.lower())
+            if alias.lower() in names:
+                index[field_name] = names.index(alias.lower())
                 break
+    return index
 
+
+def locate_header(rows: list[list[str]]) -> tuple[int, dict[str, int]]:
+    """表头不一定在第一行：Excel 表常在头上压一行合并单元格的大标题。"""
+    for offset, row in enumerate(rows[:HEADER_SCAN_ROWS]):
+        index = header_index(row)
+        if "title" in index or "expected" in index:
+            return offset, index
+    readable = "、".join(alias for aliases in COLUMN_ALIASES.values() for alias in aliases[:1])
+    raise TableFormatError(
+        f"前 {HEADER_SCAN_ROWS} 行里没找到表头：至少要有「点检项」或「预期结果」这一列。认得的列名：{readable}")
+
+
+def parse_rows(rows: list[list[str]], *, target_package: str = "") -> tuple[list[Request], list[str]]:
+    if not any(any(cell.strip() for cell in row) for row in rows):
+        return [], ["表是空的"]
+
+    header_at, index = locate_header(rows)
     warnings: list[str] = []
+    if header_at:
+        warnings.append(f"表头在第 {header_at + 1} 行，之前 {header_at} 行按标题跳过")
     if "expected" not in index:
         warnings.append("表里没有“预期结果”列：这些行只能靠模型判或留人工，报告不会出现本地判定的绿")
     if "title" not in index:
         warnings.append("表里没有“点检项”列：用行号当标题")
 
-    requests: list[Request] = []
-    for offset, row in enumerate(rows[1:], start=2):
-        def cell(name: str) -> str:
-            position = index.get(name)
-            if position is None or position >= len(row):
-                return ""
-            return row[position].strip()
+    def cell(row: list[str], name: str) -> str:
+        position = index.get(name)
+        if position is None or position >= len(row):
+            return ""
+        return row[position].strip()
 
-        values = {name: cell(name) for name in COLUMN_ALIASES}
-        kind = (cell("assert_type") or "").strip().lower()
+    requests: list[Request] = []
+    seen_ids: dict[str, int] = {}
+    for offset, row in enumerate(rows[header_at + 1:], start=header_at + 2):
+        values = {name: cell(row, name) for name in COLUMN_ALIASES}
+        if not any(values.values()):
+            continue  # 表里删过内容但没删干净的残留行
+        if not values["title"] and not values["expected"]:
+            filled = "、".join(FIELD_LABELS[name] for name, value in values.items() if value)
+            warnings.append(f"第 {offset} 行既无点检项也无预期结果，没有可判定的东西，未导入（该行只有{filled}）")
+            continue
+        if "title" in index and not values["title"]:
+            warnings.append(f"第 {offset} 行点检项是空的：报告里这一条只能叫「第 {offset} 行」，判官看到的也是它")
+
+        kind = values["assert_type"].lower()
         sidecar = None
-        entry = cell("entry")
+        entry = values["entry"]
         if entry and not ENTRY_RE.match(entry):
             warnings.append(f"第 {offset} 行入口写法不合法（只认动作名或 包名/组件名），该行改回按包名启动：{entry[:40]}")
             entry = ""
@@ -85,21 +160,30 @@ def load_requests(path: Path, *, target_package: str = "") -> tuple[list[Request
             if kind not in ASSERTION_KINDS:
                 warnings.append(f"第 {offset} 行断言类型不认识：{kind}（该行改为提取或模型判）")
             else:
-                sidecar = Assertion(kind=kind, target=cell("target"), expected=cell("expected_value"))
+                sidecar = Assertion(kind=kind, target=values["target"], expected=values["expected_value"])
+        case_id = values["case_id"] or f"R{offset:03d}"
+        if duplicate := seen_ids.get(case_id):
+            warnings.append(
+                f"第 {offset} 行编号与第 {duplicate} 行重复（{case_id}）：上游会把后者改名成 case-<uuid>，报告里就对不上表了")
+        else:
+            seen_ids[case_id] = offset
         requests.append(Request(
-            request_id=cell("case_id") or f"R{offset:03d}",
-            title=cell("title") or f"第 {offset} 行",
-            expected_text=cell("expected"),
-            procedure_text=cell("procedure"),
+            request_id=case_id,
+            title=values["title"] or f"第 {offset} 行",
+            expected_text=values["expected"],
+            procedure_text=values["procedure"],
             target_package=target_package,
-            hints=[value for value in (cell("module"), cell("hint")) if value],
+            hints=[value for value in (values["module"], values["hint"]) if value],
             row_no=offset,
             origin_fingerprint=fingerprint(values),
             # 分组键：优先用显式的"目标页"，没写就退回"模块"。猜错的代价只是多跑一次复位，不影响判定。
-            page=cell("page") or cell("module"),
+            page=values["page"] or values["module"],
             entry=entry,
         ))
         requests[-1].sidecar = sidecar  # type: ignore[attr-defined]
+
+    if len(requests) >= COST_WARNING_ROWS:
+        warnings.append(f"这张表 {len(requests)} 行：按 12-18 实测，judge 单行约 4k token / 23s（tool_budget=0），整表按行数乘")
     return requests, warnings
 
 

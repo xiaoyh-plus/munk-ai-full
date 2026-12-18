@@ -28,7 +28,7 @@ munk-shared-api = { path = "../../shared/shared-api", editable = true }
 package-dir = {"" = "src"}
 
 [tool.setuptools.package-data]
-pointcheck = ["fixtures/*.csv", "fixtures/*.json"]
+pointcheck = ["fixtures/*.csv", "fixtures/*.json", "fixtures/*.xlsx"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
