@@ -1,6 +1,7 @@
-"""把点检表 CSV 推成 Munk 的 plan，页面里就能像官方用例一样选中它跑。
+"""把点检表（.csv 或 .xlsx）推成 Munk 的 plan，页面里就能像官方用例一样选中它跑。
 
-不新写页面、也不新加接口：走 Munk 现成的 POST /v1/apps（没有就建）+ POST /v1/plans:import。
+命令行这条和页面里那条「导入」（`POST /v1/pointcheck/plans:import-table`）共用
+`pointcheck.table_plan`，产同一个 raw_plan，落库都走上游 `PlanImportService`。
 
 start_state.page_id 故意留空：Munk 见到 page_id 会去试它自己的页面导航器（我们没有注册），
 而"怎么走到那一屏"本来就是我们执行链要做的判断，复位+入口由 runner 侧负责。
@@ -17,32 +18,8 @@ from pathlib import Path
 import _bootstrap
 
 bootstrap_repo_paths = _bootstrap.bootstrap_repo_paths
-from pointcheck.table import load_requests
-
-
-def to_case(request) -> dict:
-    sidecar = getattr(request, "sidecar", None)
-    metadata = {
-        "page": request.page,
-        "entry": request.entry,
-        "row_no": str(request.row_no),
-        "fingerprint": request.origin_fingerprint,
-    }
-    if sidecar is not None:
-        metadata.update({"assert_type": sidecar.kind, "assert_target": sidecar.target,
-                         "assert_expected": sidecar.expected})
-    return {
-        "case_id": request.request_id,
-        "title": request.title,
-        # Munk 要求 intent / runner_goal 非空；点检项标题本身就是这条 case 要做什么
-        "intent": request.title,
-        "runner_goal": request.procedure_text or request.title,
-        "preconditions": [item for item in request.hints if item],
-        "expected": [request.expected_text] if request.expected_text else [request.title],
-        "procedure": [request.procedure_text] if request.procedure_text else [],
-        "start_state": {"mode": "reset"},
-        "source_metadata": {key: value for key, value in metadata.items() if value},
-    }
+from pointcheck.table import TableFormatError, requests_from_bytes
+from pointcheck.table_plan import raw_plan_from
 
 
 def call(base: str, path: str, payload: dict) -> dict:
@@ -84,7 +61,7 @@ def ensure_app(app_id: str, package: str, app_name: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:16888")
-    parser.add_argument("--csv", required=True)
+    parser.add_argument("--csv", required=True, help="点检表路径，.csv 或 .xlsx 都吃")
     parser.add_argument("--app-id", required=True)
     parser.add_argument("--package", required=True, help="被测 App 的包名，复位时用它启动")
     parser.add_argument("--name", default="", help="plan 名字，默认取 CSV 文件名")
@@ -92,16 +69,18 @@ def main() -> int:
     args = parser.parse_args()
 
     csv_path = Path(args.csv)
-    requests, warnings = load_requests(csv_path, target_package=args.package)
+    try:
+        requests, warnings = requests_from_bytes(csv_path.read_bytes(), target_package=args.package)
+    except TableFormatError as exc:
+        raise SystemExit(f"{csv_path.name}：{exc}") from exc
     for warning in warnings:
         print(f"表里警告：{warning}")
     if not requests:
-        raise SystemExit("CSV 里没有可用行，没东西可推")
+        raise SystemExit("表里没有可用行，没东西可推")
     if args.create_app:
         ensure_app(args.app_id, args.package, args.name or args.app_id)
 
-    plan = {"plan_id": csv_path.stem, "source": "pointcheck-csv", "version": "1",
-            "cases": [to_case(item) for item in requests]}
+    plan = raw_plan_from(requests, plan_id=csv_path.stem)
     result = call(args.base, "/v1/plans:import", {
         "app_id": args.app_id,
         "name": args.name or f"{csv_path.stem} 点检",
