@@ -151,6 +151,21 @@ def use_npm_recording_bridge() -> str:
     return "录屏 sidecar 起法：node + node_modules/fastify-cli/cli.js（npm 装的依赖，不需要 pnpm）"
 
 
+def mount_table_import(app) -> str:
+    """把"点检表 → plan"这条路由挂到 Local API 上（页面里导入 CSV 的后端半边）。
+
+    上游 0 行改动：`create_local_api_app()` 返回的就是普通 FastAPI app，`include_router` 加一条路径即可。
+    要退回没有这条路由的状态设 `MUNK_POINTCHECK_TABLE_API=0` 重启——页面上的 CSV 分支会报 404，JSON 导入照旧。
+    """
+    if (os.environ.get("MUNK_POINTCHECK_TABLE_API") or "").strip().lower() in {"0", "false", "no"}:
+        return "MUNK_POINTCHECK_TABLE_API=0：不挂点检表导入路由"
+    _bootstrap.bootstrap_repo_paths()
+    from pointcheck.table_import_api import build_table_import_router
+
+    app.include_router(build_table_import_router())
+    return "已挂载：POST /v1/pointcheck/plans:import-table（点检表 CSV 直接导入成 plan）"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -178,6 +193,7 @@ def main() -> int:
         mcp_port=args.port,
         start_recording_bridge=False,
     )
+    print(mount_table_import(app))
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
