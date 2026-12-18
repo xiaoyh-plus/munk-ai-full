@@ -120,7 +120,7 @@ class PlanExecutionService:
                 "artifact_manifest": str(plan_run_dir / "artifact_manifest.json"),
             }
         )
-        self._update_operation_progress(total_cases=len(plan.cases), completed_cases=0)
+        self._update_operation_progress(phase="running", total_cases=len(plan.cases), completed_cases=0)
 
         items: list[PlanCaseExecutionItem] = []
         case_results: list[CaseExecutionResult] = []
@@ -131,7 +131,7 @@ class PlanExecutionService:
             if self._should_cancel():
                 stopped_early = True
                 break
-            self._update_operation_progress(current_case_id=case.case_id, completed_cases=len(items))
+            self._update_operation_progress(phase="running", current_case_id=case.case_id, completed_cases=len(items))
             case_request = self._build_case_request(request, case)
             outcome = (case_executor or self._default_case_executor)(
                 case_request,
@@ -153,7 +153,7 @@ class PlanExecutionService:
                     status=outcome.status,
                 )
             )
-            self._update_operation_progress(completed_cases=len(items), last_case_id=case.case_id)
+            self._update_operation_progress(phase="running", completed_cases=len(items), last_case_id=case.case_id)
             self._update_operation_artifacts(
                 {
                     f"case_{case.case_id}_run_dir": str(result.run_dir),

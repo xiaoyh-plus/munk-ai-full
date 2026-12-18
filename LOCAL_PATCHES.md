@@ -212,6 +212,25 @@ git format-patch v0.34.1 -o patches/
 - 顺带关掉 P3 的"未实测"：P3 里"绕开后是否连带影响实时看屏"当时没验，现已验**能通**（上面真服务那条），录屏不再是绕开的代价。
 - 换基线时的判定方法：`grep -n 'shutil_which("pnpm")' src/munk/services/recording/bridge_manager.py`；若上游 dev 分支已改成直接 `node node_modules/fastify-cli/cli.js`（或官方给了包管理器探测）则本条作废。
 
+### P15 `run_plan` 的进度上报补上必填的 `phase`（U6 的根治）
+
+- 状态：**已改并在真实多行 plan 上验通**（2026-12-17 空 plan 0-token；2026-12-18 真表子集 `op_20261218051341_5ae2fdda`：5 行、`status=succeeded`、进度 `total_cases=5 / completed_cases=5`）
+- 位置：`src/munk/services/plan_execution_service.py:123`、`:134`、`:156` 三处 `_update_operation_progress(...)` 各加一个 `phase="running"`。**只有这三行，模型和构造器都没动。**
+- 症状/动机：见 U6。整表入口 `POST /v1/run/plan` 约 95 ms 报 `invalid progress payload for operation kind 'run_plan' against 'RunPlanProgressPayload': phase: Field required`，run 目录只落 `plan.json`。点检的用法本来就是"一张表跑完看报告"，这个入口坏着整套东西就没法交付。
+- 为什么是这三行而不是别的写法（都实测/读过）：
+  - `_validated_subset_model_dump`（`payload_normalization.py:249-253`）把 payload 按模型字段**分两半，校验核心那半，非模型字段原样保留**（`{**extras, **dump}`）。所以 `total_cases` / `completed_cases` / `current_case_id` / `last_case_id` 从来不是问题，**唯一缺的就是必填的 `phase`**。
+  - 因此**不能**改用上游的 `build_run_plan_progress_payload(...)`（`operation_payload_builders.py:85-104`）：它只认 `current_child_*` / `last_child_*` 这套词汇，内部是 `model_dump(exclude_none=True)`，走它反而会把四个计数字段丢掉——而前端 `runSummaryMappers.ts:160-161` 读的正是 `progress.total_cases` / `completed_cases`。
+  - 值取 `"running"` 是抄上游自己的用法（`running/operation_service.py:166/257` 同一模型都是 `phase="running"`；`"completed"` 只在整批收尾处写）。前端只特殊判 `'planned'`（`RunDetailPage.vue:240`），自由串的 `phase` 在 plan run 里不渲染，不会撞词。
+  - 读侧不需要动：`adapters/shared/payload_models_operation.py:66-83` 的 `OperationProgressData` 早就声明了 `phase` + 四个计数字段（全部可选），OpenAPI 里是非严格对象（`apps/web-ui/openapi/local-api.json` 的 `OperationProgressData`），**不用重新生成契约**。
+- 影响面：只影响 `run_plan` 父操作的进度写入。基线上这条路径必挂，所以不存在"原来能跑现在行为变了"。残留一处：**父操作收尾不写终态 phase**，操作记录里 `phase` 停在 `"running"` 而 `status=succeeded`（上游只在自己的 writer 里写终态，见上面 `operation_service.py:243`）。前端不读它，暂不修。
+- 验证（本机，**0 模型调用**）：
+  - 单元层：直接调 `normalize_operation_progress_payload("run_plan", {...})`——不带 `phase` 逐字复现上游报错；带 `phase` 通过且四个计数字段原样落在结果里。
+  - 真服务层：用 `PlanStore` 存了一份 **cases=[] 的空 plan**（`plan_20261217104241_7bce92b3`，名字"U6 冒烟（空 plan）"），`POST /v1/run/plan` → `op_20261217104246_284b6635` **`status=succeeded`**，操作记录 `progress_json={"total_cases":0,"completed_cases":0,"phase":"running",...}`，run 目录 `plan_run_20261217_184246_524359_7cd1c511/` 里 `plan_execution.json` + `report.json` + `artifact_manifest.json` 全部落盘，`token_usage: null`（没子 case，所以一发模型都没发）。修之前同一条命令是 95 ms 失败且目录里只有 `plan.json`。
+  - 回归检查：`scripts/verify_upstream_patches.py` 新增 `check_plan_run_progress()` 六条（AST 找出三处调用点并逐条喂真 normalizer；另有一条"不带 phase 仍能复现上游报错"，保证这组断言不是自证的）。全量 → **33 PASS、0 failure**。
+  - **真实整表层（2026-12-18，真发 token）**：`POST /v1/run/plan?wait=false`（body `app_id/plan_id/device_ref=emulator-5554/package`）→ `op_20261218051341_5ae2fdda`，5 行全部执行完，父操作 `succeeded`，`progress` 里 `total_cases=5 / completed_cases=5 / current_case_id=010 / last_case_id=010 / phase="running"`；5 条 `run_case` 子操作顺序跑（每条 45 s 上下），每条的 run 目录都有我们的 `pointcheck_local_report.json` + `decision_trace.jsonl` + `screenshots/raw` 5 张，且**每条子操作的 children 都是 0**——P11/P12 那两个封点在 plan 的子 case 路径上同样成立（`operation_service.py:251` 走的是同一个 `run_case_completion_hooks`）。
+- 换基线时的判定方法：`grep -n "_update_operation_progress(" src/munk/services/plan_execution_service.py` 看是否已带 `phase=`；或 `grep -n "phase" src/munk/services/running/operation_payload_models.py` 看 `RunPlanProgressPayload.phase` 是否已给默认值。任一成立本条作废。
+- **上游没有这条修复（2026-12-18 核对）**：最新 release/tag 仍是 `v0.34.1`（2026-08-19），就是我们的基线；`main`（`824d683`，2026-10-07）只多两笔提交，把整个工程移进 `munk-test/`，`git diff 142a678:src 824d683:munk-test/src` 为空——代码一字未改，那三处调用点在新路径下原样缺 `phase`（`munk-test/src/munk/services/plan_execution_service.py:123/134/156`），模型也仍写 `phase: str`。**结论：跟上游解决不了这条，P15 必须自维护**；而且真要跟 main 还得先改 `_bootstrap` 的仓库根探测（现在按"同时有 `src/munk` 与 `packages` 的目录"找，main 的根下只有 `munk-test/`）。上游仓库最后一次 push 是 2026-10-07，仓库只有 1 个 open issue，没人提过这条。
+
 ## 运行期依赖（不是源码改动，但换机器必须重建）
 
 实测跑通一条 android case 所需、且**不在 `uv.lock` 的 editable 安装里自动生效**的东西：
@@ -266,7 +285,9 @@ git format-patch v0.34.1 -o patches/
 - 后果：**不只是我们**——web-ui 的"新建 App"按钮同样点不动。我们的绕过办法是导入器直接写 `AppRegistry`/`AppProfile`（`packages/agents/pointcheck-runner/scripts/import_table_to_plan.py:ensure_app`），不经接口。
 - 交付时要说明：要么补上模型目录，要么先用导入脚本建 App。换基线时的判定方法：grep `persist_knowledge_on_create`，看是否已有开关或降级路径。
 
-### U6 v0.34.1 的 `run plan` 必挂：progress payload 缺 `phase`
+### U6 v0.34.1 的 `run plan` 必挂：progress payload 缺 `phase`（已由 P15 根治）
+
+- 状态：**已修**（2026-12-17，见 P15：上游三行加 `phase="running"`；空 plan 端到端 0-token 验通）。下面这段是当时的定位记录，保留是因为换基线时要照它复核。
 
 - 实测（2026-12-08，本机 web-ui 点 Run Plan）：操作 `op_20261207184423_d6150c70` 约 **95 毫秒**就失败了，`error_code: runtime_error`，
   `error_message: invalid progress payload for operation kind 'run_plan' against 'RunPlanProgressPayload': phase: Field required`。
@@ -277,11 +298,7 @@ git format-patch v0.34.1 -o patches/
   - `src/munk/services/operations/payload_normalization.py:89-100` 在无 `parent_operation_id` 时选中 `RunPlanProgressPayload`；
   - `src/munk/services/running/operation_payload_models.py:129-136` 的 `phase: str` 是**必填**，而上面那四个字段一个都不在模型里 → 校验失败。
 - 关键证据：上游自己的构造器 `operation_payload_builders.py:85-104`（`build_run_plan_progress_payload`）**是有 `phase` 形参的**，但 `plan_execution_service` 这条路径没有走它，而是直接 kwargs 上调。所以这是"构造器与调用点脱节"，不是模型写错。
-- 我们的兜法：**目前没有兜**。`run plan` 这条入口在 v0.34.1 上是坏的，与点检无关，任何人都跑不通。
-  可行方案（按侵入性排序，尚未实施，等他定）：
-  - 方案一：在我们的 launcher 里给 `PlanExecutionService._update_operation_progress` 打 monkey-patch，缺 `phase` 时补 `phase="running"`。0 上游行改动，和 runner 挂载同一手法。
-  - 方案二：改上游那三行 kwargs，走 `build_run_plan_progress_payload(phase=…, …)`——需要登记新 patch，基线漂移时要复核。
-  - 方案三：不修，交付时只用单条 case 入口（`POST /v1/run/case` 或 Route B 的 `run_case.py`），并在文档写明 Run Plan 按钮当前不可用。
+- 我们的兜法：**已按根治走（P15）**——在 `plan_execution_service.py` 那三处 kwargs 补 `phase="running"`。当时排过的三个方案里，"走 `build_run_plan_progress_payload`" 那条**被否掉**了：`_validated_subset_model_dump` 会把非模型字段原样保留（`payload_normalization.py:249-253`），而那个构造器 `model_dump(exclude_none=True)` 只输出 `*_child_*`，改走它反而把前端要读的 `total_cases` / `completed_cases` 丢掉。
 - 换基线时的判定方法：grep `plan_execution_service.py` 里 `_update_operation_progress(` 的实参，看是否已出现 `phase=`。
 
 ### U7 `/v1/devices?platform=all` 整片 500，前端多个页因此空白（已由 P9 根治）

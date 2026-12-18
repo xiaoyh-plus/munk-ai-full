@@ -285,10 +285,58 @@ def check_recording_bridge_launcher() -> None:
             os.environ["MUNK_NODE_BIN"] = node_saved
 
 
+def check_plan_run_progress() -> None:
+    """U6：run_plan 的进度 payload 必须带 phase，否则整表入口 95 ms 就挂。
+
+    行为级而不是 grep 级：真的调一次上游的 normalizer，并用 AST 找出源码里所有
+    `_update_operation_progress(...)` 的 kwargs，逐条喂进去。
+    """
+    import ast
+
+    from munk.services.errors import OperationPayloadValidationError
+    from munk.services.operations.payload_normalization import normalize_operation_progress_payload
+
+    service_path = REPO / "src/munk/services/plan_execution_service.py"
+    tree = ast.parse(service_path.read_text(encoding="utf-8"))
+    kwargs_sets: list[dict[str, None]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "_update_operation_progress":
+            kwargs_sets.append({keyword.arg: None for keyword in node.keywords if keyword.arg})
+    check("plan_execution_service reports progress from every expected place",
+          len(kwargs_sets) == 3, f"found {len(kwargs_sets)} call sites")
+
+    without_phase = {"total_cases": 5, "completed_cases": 0, "current_case_id": "004", "last_case_id": "003"}
+    try:
+        normalize_operation_progress_payload("run_plan", without_phase)
+        reproduced = False
+    except OperationPayloadValidationError:
+        reproduced = True
+    check("the upstream failure (phase missing) still reproduces against the model",
+          reproduced, "RunPlanProgressPayload.phase is still required upstream")
+
+    for index, kwargs in enumerate(kwargs_sets, start=1):
+        sample = {"phase": "running", "total_cases": 5, "completed_cases": 2,
+                  "current_case_id": "004", "last_case_id": "003"}
+        payload = {name: sample[name] for name in kwargs}
+        try:
+            stored = normalize_operation_progress_payload("run_plan", payload)
+        except OperationPayloadValidationError as exc:
+            check(f"call site {index} progress payload validates", False, str(exc)[:160])
+            continue
+        check(f"call site {index} passes phase, the only field the model requires",
+              stored.get("phase") == "running" and "phase" in kwargs, f"kwargs={sorted(kwargs)}")
+        check(f"call site {index} keeps the case counts the web-ui reads",
+              all(key in stored for key in kwargs if key != "phase"), sorted(stored))
+
+
 def main() -> int:
     bootstrap_repo_paths()
     check_case_budget()
     check_judge_tool_budget()
+    check_plan_run_progress()
     check_device_discovery_isolation()
     check_post_run_child_switches()
     check_recording_bridge_launcher()
