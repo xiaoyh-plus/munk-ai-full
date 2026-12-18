@@ -33,7 +33,7 @@ def call(base: str, path: str, payload: dict) -> dict:
         detail = exc.read().decode("utf-8", "replace")[:400]
         raise SystemExit(f"{path} 返回 HTTP {exc.code}：{detail}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise SystemExit(f"连不上 {base}（服务起了吗？python packages/agents/pointcheck-runner/scripts/serve_munk_api.py）：{exc}") from exc
+        raise SystemExit(f"连不上 {base}（服务起了吗？.venv/bin/munk serve --port 16888）：{exc}") from exc
 
 
 def ensure_app(app_id: str, package: str, app_name: str) -> None:

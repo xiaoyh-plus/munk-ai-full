@@ -2,13 +2,21 @@
 
 The run-parameterisation patches are verified by calling the patched function directly with a
 synthetic request instead of running a case; the device-discovery patch is verified with stub
-factories, so no device and no sidecar is touched.
+factories, so no device and no sidecar is touched. The P18-P21 seams are verified against the
+config schema, the installed entry points, and the real source files — after the serve launcher
+went away there is nothing of ours left to import.
+
+Lines marked `INFO` describe this machine (the profile config, the built sidecar). They are printed
+for context and never fail the run, so a fresh clone without a config file still passes.
 
     python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py
 """
 
 from __future__ import annotations
 
+import ast
+import inspect
+import os
 import sys
 from pathlib import Path
 
@@ -24,6 +32,39 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  [{detail}]" if detail else ""))
     if not ok:
         FAILURES.append(name)
+
+
+def info(name: str, value: object) -> None:
+    print(f"INFO  {name}: {value}")
+
+
+def source(relative_path: str) -> str:
+    return (REPO / relative_path).read_text(encoding="utf-8")
+
+
+def ast_call_sites(relative_path: str, callee: str) -> list[ast.Call]:
+    """源码里所有 `callee(...)` 的调用点，只解析不执行——用来钉住"上游的调用侧确实把参数传了"。"""
+    tree = ast.parse(source(relative_path))
+    found: list[ast.Call] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+        if name == callee:
+            found.append(node)
+    return found
+
+
+def call_kwargs(node: ast.Call) -> set[str]:
+    return {keyword.arg for keyword in node.keywords if keyword.arg}
+
+
+def call_kwarg(node: ast.Call, name: str) -> ast.expr | None:
+    for keyword in node.keywords:
+        if keyword.arg == name:
+            return keyword.value
+    return None
 
 
 def build_case(budget: dict[str, object] | None):
@@ -146,143 +187,399 @@ def check_device_discovery_isolation() -> None:
           "discovery_failures" in DeviceListData().model_dump(mode="json"))
 
 
-def check_post_run_child_switches() -> None:
-    """P11/P12 是挂在我们 serve launcher 里的开关，这里验的是"挂对了地方"，不是行为。
+def check_runner_runtime_selection() -> None:
+    """P18：runner 由"包登记的 entry point + 配置里选的名字"决定，不再靠 launcher 换模块全局。
 
-    行为级验证走的是真实 result.json（见 LOCAL_PATCHES.md 的 P11/P12），这里不重复发请求。
+    起法回到上游：`munk.runner.runtimes` 里两个 runtime 并存时上游自己抛冲突错误，所以
+    `runner_runtime.runtime_name` 是必须的；我们不替它做默认值。
     """
-    import os
-    from pathlib import Path
+    from munk.config import MunkConfig, resolve_runner_runtime_name
+    from munk.running.errors import RunnerRuntimeConflictError, RunnerRuntimeUnavailableError
+    from munk.running.runtime import (
+        ENTRY_POINT_GROUP,
+        create_runner_runtime,
+        list_runner_runtime_factories,
+        resolve_runner_runtime_factory,
+    )
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    factories = list_runner_runtime_factories()
+    check("P18 entry point: our runner is discovered from installed package metadata",
+          "pointcheck" in factories, f"group={ENTRY_POINT_GROUP} found={sorted(factories)}")
+    check("P18 entry point: the official runner stays registered so a run can be A/B-ed",
+          "local" in factories, f"found={sorted(factories)}")
+
+    try:
+        resolve_runner_runtime_factory()
+        conflicted = False
+    except RunnerRuntimeConflictError:
+        conflicted = True
+    check("P18 with no name configured the upstream conflict error is what the user sees",
+          conflicted, "not raising means our config seam is the only thing keeping the choice honest")
+
+    check("P18 a name the config invented is reported by upstream, not silently defaulted",
+          _raises(lambda: resolve_runner_runtime_factory("no-such-runtime"), RunnerRuntimeUnavailableError))
+    # 每次 list 都会 entry_point.load()() 重新造一个 factory，所以只能按 id 认，不能按对象身份认。
+    check("P18 resolve_runner_runtime_factory(name) returns that runtime's factory",
+          resolve_runner_runtime_factory("pointcheck").runtime_id == factories["pointcheck"].runtime_id == "pointcheck")
+
+    check("P18 config: runner_runtime.runtime_name is read",
+          resolve_runner_runtime_name(MunkConfig.model_validate({"runner_runtime": {"runtime_name": "pointcheck"}})) == "pointcheck")
+    check("P18 config: a blank runtime_name means 'no preference', not 'local'",
+          resolve_runner_runtime_name(MunkConfig.model_validate({"runner_runtime": {"runtime_name": "   "}})) is None)
+    check("P18 config: no runner_runtime section keeps the upstream resolution rule",
+          resolve_runner_runtime_name(MunkConfig()) is None)
+
+    sites = ast_call_sites("src/munk/services/running/service.py", "create_runner_runtime")
+    check("P18 seam: the running service forwards a runtime name on every call",
+          bool(sites) and all("runtime_name" in call_kwargs(node) for node in sites),
+          f"{len(sites)} call site(s)")
+    forwarded = [
+        getattr(call_kwarg(node, "runtime_name").func, "id", "")
+        for node in sites
+        if isinstance(call_kwarg(node, "runtime_name"), ast.Call)
+    ]
+    check("P18 seam: the name it forwards comes from the config resolver",
+          "resolve_runner_runtime_name" in forwarded, f"call values={forwarded}")
+    params = inspect.signature(create_runner_runtime).parameters
+    check("P18 upstream API: create_runner_runtime still takes an optional runtime_name",
+          "runtime_name" in params and params["runtime_name"].default is None, str(params))
+
+    context = _profile_config_context()
+    if context is None:
+        info("P18 this machine's config", "no readable config file — the runtime name must come from config")
+    else:
+        info("P18 this machine's config selects runner runtime",
+             resolve_runner_runtime_name(context.config) or "<unset>")
+
+
+def _profile_config_context():
+    """读当前环境的配置文件（profile + workspace 合并后）；没有配置文件就返回 None。"""
+    from munk.config import load_config_context
+
+    try:
+        return load_config_context(None, workspace_root=REPO)
+    except Exception:  # noqa: BLE001 - 环境差异不该让离线回归变红
+        return None
+
+
+def _raises(fn, error: type[BaseException]) -> bool:
+    try:
+        fn()
+    except error:
+        return True
+    except Exception:  # noqa: BLE001 - 报错了但不是这个类型，同样算不通过
+        return False
+    return False
+
+
+def check_post_run_child_switches() -> None:
+    """P11/P12：两个 post-run 子操作现在是上游的 `config.post_run` 开关。
+
+    顶掉的是网关下游那两个 `_run_*_if_needed`，所以这里只回答"关了对应函数还会不会被调"，
+    不起子进程、不发请求。行为级验证走真实 result.json，记在 LOCAL_PATCHES.md。
+    """
+    import types
+
     import munk.services.running.post_run_child_operations as hooks
-    import serve_munk_api
+    from munk.config import MunkConfig, resolve_post_run_child_config
 
     optimize_original = hooks._run_optimize_child_if_needed
-    knowledge_original = hooks.should_trigger_knowledge_post_action
-    home_original = os.environ.get("MUNK_HOME")
-    switches = ("MUNK_KNOWLEDGE_POST_ACTION", "MUNK_OPTIMIZE_POST_ACTION")
-    saved = {name: os.environ.get(name) for name in switches}
+    knowledge_original = hooks._run_knowledge_post_action_if_needed
+    calls: list[str] = []
+
+    def recorder(name: str):
+        def _record(**_kwargs):
+            calls.append(name)
+
+        return _record
+
     try:
-        for name in switches:
-            os.environ[name] = "1"
-        check("P11 switch: MUNK_KNOWLEDGE_POST_ACTION=1 leaves the upstream trigger alone",
-              "保留" in serve_munk_api.suppress_knowledge_post_action()
-              and hooks.should_trigger_knowledge_post_action is knowledge_original)
-        check("P12 switch: MUNK_OPTIMIZE_POST_ACTION=1 leaves the upstream optimize child alone",
-              "保留" in serve_munk_api.suppress_optimize_post_action()
-              and hooks._run_optimize_child_if_needed is optimize_original)
+        hooks._run_optimize_child_if_needed = recorder("optimize")
+        hooks._run_knowledge_post_action_if_needed = recorder("knowledge")
+        scenarios = (
+            ("no config file at all keeps both upstream children", None, ["optimize", "knowledge"]),
+            ("both switches off追不了任何子操作", {"post_run": {"knowledge_post_action": False, "optimize_case": False}}, []),
+            ("closing only optimize leaves the knowledge child's own trigger in charge",
+             {"post_run": {"optimize_case": False}}, ["knowledge"]),
+            ("a post_run section that changes nothing changes nothing", {"post_run": {}}, ["optimize", "knowledge"]),
+        )
+        for label, payload, expected in scenarios:
+            config = None if payload is None else MunkConfig.model_validate(payload)
+            calls.clear()
+            hooks.run_case_completion_hooks(
+                parent_tracker=object(),
+                request=types.SimpleNamespace(app_id="settings", plan_id="smoke"),
+                result=types.SimpleNamespace(case_id="001"),
+                resolved_config=None if config is None else types.SimpleNamespace(config=config),
+            )
+            check(f"P11/P12 gate: {label}", calls == expected, f"calls={calls} want={expected}")
 
-        for name in switches:
-            os.environ.pop(name, None)
-        serve_munk_api.suppress_knowledge_post_action()
-        serve_munk_api.suppress_optimize_post_action()
-        check("P11 default off: the hooks module global is the one we replaced",
-              hooks.should_trigger_knowledge_post_action is not knowledge_original,
-              f"now={hooks.should_trigger_knowledge_post_action.__qualname__}")
-        check("P12 default off: run_case_completion_hooks' own call site is neutralised",
-              hooks._run_optimize_child_if_needed is not optimize_original,
-              f"now={hooks._run_optimize_child_if_needed.__qualname__}")
+        check("P11/P12 defaults: an absent post_run section means the upstream behaviour",
+              (resolve_post_run_child_config(None).optimize_case,
+               resolve_post_run_child_config(None).knowledge_post_action) == (True, True))
+        check("P11/P12 defaults: a MunkConfig without the section is the same",
+              (resolve_post_run_child_config(MunkConfig()).optimize_case,
+               resolve_post_run_child_config(MunkConfig()).knowledge_post_action) == (True, True))
 
-        os.environ["MUNK_HOME"] = "/tmp/munk-p12-sentinel"
-        check("P12 home: an explicit MUNK_HOME is never overwritten",
-              "外部" in serve_munk_api.align_child_operation_home())
-        del os.environ["MUNK_HOME"]
-        serve_munk_api.align_child_operation_home()
-        from munk.storage_mode import default_profile_home
-        from munk.user_data import munkai_home
+        sites = ast_call_sites("src/munk/services/running/operation_service.py", "run_case_completion_hooks")
+        check("P11/P12 seam: every call site hands the resolved config to the gate",
+              bool(sites) and all("resolved_config" in call_kwargs(node) for node in sites),
+              f"{len(sites)} call site(s)")
 
-        check("P12 home: the child's root becomes the same tree the API already uses",
-              munkai_home() == default_profile_home().resolve(), str(munkai_home()))
+        context = _profile_config_context()
+        if context is not None:
+            switches = resolve_post_run_child_config(context.config)
+            info("P11/P12 this machine's config",
+                 f"optimize_case={switches.optimize_case} knowledge_post_action={switches.knowledge_post_action}")
     finally:
         hooks._run_optimize_child_if_needed = optimize_original
-        hooks.should_trigger_knowledge_post_action = knowledge_original
+        hooks._run_knowledge_post_action_if_needed = knowledge_original
+
+
+def check_child_operation_home() -> None:
+    """U9：根目录对齐不再是我们的补丁，而是官方 `munk serve` 入口本来就做的事。
+
+    这条验的是"入口把 MUNK_HOME 写进了环境"——子进程只继承环境（`services/operations/launcher.py`
+    不透传 home），所以环境里有它，父子才看同一棵数据树。
+    """
+    from munk.storage_mode import (
+        ENV_HOME_SOURCE,
+        ENV_MUNK_HOME,
+        ENV_STORAGE_MODE,
+        HomeSource,
+        StorageMode,
+        apply_default_home,
+        default_profile_home,
+    )
+    from munk.user_data import munkai_home
+
+    names = (ENV_MUNK_HOME, ENV_STORAGE_MODE, ENV_HOME_SOURCE)
+    saved = {name: os.environ.get(name) for name in names}
+    try:
+        for name in names:
+            os.environ.pop(name, None)
+        resolution = apply_default_home(StorageMode.PROFILE)
+        check("U9 home: the serve entry point puts MUNK_HOME where a child process can inherit it",
+              os.environ.get(ENV_MUNK_HOME) == str(default_profile_home().resolve())
+              and resolution.home == default_profile_home().resolve(),
+              os.environ.get(ENV_MUNK_HOME, "<unset>"))
+        check("U9 home: the API's own path root is the same tree the child will use",
+              munkai_home() == Path(os.environ[ENV_MUNK_HOME]).resolve(), str(munkai_home()))
+
+        sentinel = "/tmp/munk-home-sentinel"
+        os.environ[ENV_MUNK_HOME] = sentinel
+        override = apply_default_home(StorageMode.PROFILE)
+        check("U9 home: an externally set MUNK_HOME is still honoured, not overwritten",
+              override.source is HomeSource.ENV_OVERRIDE and override.home == Path(sentinel).resolve(),
+              f"{override.source} -> {override.home}")
+
+        serve_src = source("src/munk/adapters/cli/serve_command.py")
+        check("U9 seam: `munk serve` fixes the profile home before the API starts",
+              "apply_default_home(StorageMode.PROFILE)" in serve_src
+              and serve_src.index("apply_default_home(StorageMode.PROFILE)") < serve_src.index("serve_local_api("),
+              "the call moved after serve_local_api( or disappeared")
+    finally:
         for name, value in saved.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-        if home_original is None:
-            os.environ.pop("MUNK_HOME", None)
-        else:
-            os.environ["MUNK_HOME"] = home_original
 
 
-def check_recording_bridge_launcher() -> None:
-    """P14 换的是 dev 分支里"谁来 exec"，这里用 stub 验命令形状，不去真起 sidecar。
+def check_recording_bridge_command() -> None:
+    """P14/P20 换的是 dev 分支里"没有 pnpm 时谁来 exec"，这里用 stub 验命令形状，不去真起 sidecar。
 
     真起桥那一次（`/healthz` 通 + `POST /sessions/:id/start` 拿到 H264 的 hello）记在 LOCAL_PATCHES.md
     的 P14，这里不重复碰 node 进程和设备：node 装在哪、sidecar 建没建，都不该影响"封点挂对没挂对"。
+    node/pnpm 一律按上游的 `shutil_which` 从进程 PATH 找，我们不替它加任何查找口径——装在外面的人
+    自己把目录挂上起 serve 那个进程的 PATH，前端那条 503 会说清这一点。
     """
-    import os
     import types
-    from pathlib import Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import serve_munk_api
     from munk.services.recording import bridge_manager as bridge_hooks
     from munk.services.recording.bridge_manager import RecordingBridgeManager
 
-    upstream_build = RecordingBridgeManager._build_command
     upstream_which = bridge_hooks.shutil_which
     upstream_layout = bridge_hooks.resolve_runtime_layout
-    switch_saved = os.environ.get("MUNK_RECORDING_BRIDGE")
-    node_saved = os.environ.get("MUNK_NODE_BIN")
+    project_dir = REPO / "sidecars/recording-bridge-local"
     try:
-        os.environ.pop("MUNK_NODE_BIN", None)
         bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(layout_mode="dev")
 
-        def stub(*, resolves: dict[str, str]):
+        def stub(*, cli_exists: bool = True, **resolves: str):
+            """只交出 `_build_command` 会读的那几个属性；node_modules 在不在用真文件还是假路径说了算。"""
             bridge_hooks.shutil_which = lambda name: resolves.get(name)
             return types.SimpleNamespace(
-                fastify_cli_path=REPO / "sidecars/recording-bridge-local/package.json",
+                bridge_project_dir=project_dir,
+                bridge_runtime_dir=project_dir,
+                fastify_cli_path=project_dir / ("node_modules/fastify-cli/cli.js" if cli_exists else "no-such-cli.js"),
                 _host="127.0.0.1",
             )
 
-        os.environ["MUNK_RECORDING_BRIDGE"] = "upstream"
-        check("P14 switch: MUNK_RECORDING_BRIDGE=upstream keeps the upstream exec path",
-              "上游的 pnpm 起法" in serve_munk_api.use_npm_recording_bridge()
-              and RecordingBridgeManager._build_command is upstream_build)
-        os.environ.pop("MUNK_RECORDING_BRIDGE", None)
-
-        serve_munk_api.use_npm_recording_bridge()
-        manager = stub(resolves={"node": "/stub/bin/node"})
-        cmd = RecordingBridgeManager._build_command(manager, port=17899)
-        check("P14 default on: the dev-bridge command runs node on the manager's own fastify-cli",
-              "pnpm" not in cmd and cmd[0] == "/stub/bin/node"
-              and cmd[1] == str(manager.fastify_cli_path),
-              " ".join(cmd))
+        # 1) 上游的 pnpm 起法原样保留——我们只是补了"没有 pnpm 怎么办"，没换掉它。
+        pnpm_cmd = RecordingBridgeManager._build_command(
+            stub(pnpm="/stub/bin/pnpm", node="/stub/bin/node"), port=17899)
+        check("P14 keeps pnpm as the first choice when it is installed",
+              pnpm_cmd[:5] == ["/stub/bin/pnpm", "--dir", str(project_dir), "exec", "fastify"],
+              " ".join(pnpm_cmd))
         check("P14 keeps upstream's fastify argument shape",
-              cmd[2:5] == ["start", "-l", "warn"] and "17899" in cmd
-              and cmd[-1] == "dist/app.js",
-              " ".join(cmd))
+              pnpm_cmd[5:] == ["start", "-l", "warn", "-a", "127.0.0.1", "-p", "17899", "dist/app.js"],
+              " ".join(pnpm_cmd))
 
-        os.environ["MUNK_NODE_BIN"] = "/stub/from/env/node"
-        cmd = RecordingBridgeManager._build_command(stub(resolves={"/stub/from/env/node": "/stub/from/env/node"}),
-                                                    port=17899)
-        check("P14 honours MUNK_NODE_BIN so a manually installed Node off PATH still works",
-              cmd[0] == "/stub/from/env/node", " ".join(cmd))
-        os.environ.pop("MUNK_NODE_BIN", None)
+        # 2) 没有 pnpm（这台机器就这样，npm 装的依赖）→ 直接跑 node_modules 里的 fastify-cli。
+        npm_cmd = RecordingBridgeManager._build_command(stub(node="/stub/bin/node"), port=17899)
+        check("P20 without pnpm the dev bridge runs node on its own fastify-cli",
+              npm_cmd[0] == "/stub/bin/node"
+              and npm_cmd[1] == str(project_dir / "node_modules/fastify-cli/cli.js"),
+              " ".join(npm_cmd))
+        check("P20 the npm fallback changes who execs and nothing else",
+              npm_cmd[2:] == pnpm_cmd[5:], f"{npm_cmd[2:]} vs {pnpm_cmd[5:]}")
 
+        # 3) 该失败就失败，不半条命令糊上去；话术要指到能动手的地方（进程 PATH），不发明新配置键。
+        check("P14 no node and no pnpm still fails upstream's way",
+              _raises(lambda: RecordingBridgeManager._build_command(stub(), port=17899),
+                      bridge_hooks.RecordingBridgeError))
+        check("P20 an unbuilt sidecar fails too instead of spawning a command that cannot load",
+              _raises(lambda: RecordingBridgeManager._build_command(
+                  stub(cli_exists=False, node="/stub/bin/node"), port=17899),
+                  bridge_hooks.RecordingBridgeError))
+        failure_text = ""
         try:
-            RecordingBridgeManager._build_command(stub(resolves={}), port=17899)
-            fell_back = False
-        except bridge_hooks.RecordingBridgeError:
-            fell_back = True
-        check("P14 leaves the missing-executable failure to upstream instead of half-building a command",
-              RecordingBridgeManager._build_command is not upstream_build and fell_back)
+            RecordingBridgeManager._build_command(stub(), port=17899)
+        except bridge_hooks.RecordingBridgeError as exc:
+            failure_text = str(exc)
+        check("P14 the failure text says the executable is found on the process PATH",
+              "PATH" in failure_text, failure_text)
+
+        # 4) distribution（打包发布）那条路一个字没动。
+        bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(layout_mode="distribution")
+        dist_manager = types.SimpleNamespace(
+            bundled_node_path=project_dir / "no-such-node",
+            standalone_bootstrap_path=project_dir / "no-such-bootstrap.js",
+        )
+        check("P20 the distribution branch is left entirely to upstream",
+              _raises(lambda: RecordingBridgeManager._build_command(dist_manager, port=17899),
+                      bridge_hooks.RecordingBridgeError)
+              and "bundled node and standalone bootstrap" in source("src/munk/services/recording/bridge_manager.py"))
     finally:
-        RecordingBridgeManager._build_command = upstream_build
         bridge_hooks.shutil_which = upstream_which
         bridge_hooks.resolve_runtime_layout = upstream_layout
-        if switch_saved is None:
-            os.environ.pop("MUNK_RECORDING_BRIDGE", None)
-        else:
-            os.environ["MUNK_RECORDING_BRIDGE"] = switch_saved
-        if node_saved is None:
-            os.environ.pop("MUNK_NODE_BIN", None)
-        else:
-            os.environ["MUNK_NODE_BIN"] = node_saved
+    built = (project_dir / "node_modules/fastify-cli/cli.js").exists()
+    info("P20 this machine's sidecar deps", "npm 装好了" if built else "未构建（录屏第一次点击时才会报缺产物）")
+    info("P14 where this process would find node",
+         f"PATH={upstream_which('node') or '未找到'} pnpm={upstream_which('pnpm') or '未找到'}")
+
+
+def check_recording_bridge_autostart() -> None:
+    """P20：serve 开机拉不拉 sidecar 现在是配置 + CLI 参数，不再由我们的 launcher 写死 False。
+
+    关掉的只是"起服务时顺手拉起"，录屏本身是懒启动的（`ensure_running()`），所以这不影响能不能录。
+    """
+    from munk.adapters.local_api.app import create_local_api_app
+    from munk.adapters.local_api.server import serve_local_api
+    from munk.config import MunkConfig, resolve_recording_bridge_autostart
+
+    check("P20 serve_local_api exposes an autostart switch",
+          "start_recording_bridge" in inspect.signature(serve_local_api).parameters)
+    check("P20 create_local_api_app still takes it (so any caller can pass it, not just us)",
+          "start_recording_bridge" in inspect.signature(create_local_api_app).parameters)
+    check("P20 default autostart stays upstream's behaviour",
+          resolve_recording_bridge_autostart(None) is True
+          and resolve_recording_bridge_autostart(MunkConfig()) is True)
+    check("P20 recording_bridge.autostart=false is read",
+          resolve_recording_bridge_autostart(
+              MunkConfig.model_validate({"recording_bridge": {"autostart": False}})) is False)
+    check("P20 serve_local_api forwards the flag to the app factory",
+          "start_recording_bridge=start_recording_bridge" in source("src/munk/adapters/local_api/server.py"))
+
+    serve_src = source("src/munk/adapters/cli/serve_command.py")
+    check("P20 seam: `munk serve` decides the flag from config instead of hardcoding it",
+          "start_recording_bridge=_recording_bridge_autostart" in serve_src,
+          "the call site no longer routes through the config-aware helper")
+    check("P20 CLI: --disable-recording-bridge is registered on `munk serve`",
+          "--disable-recording-bridge" in source("src/munk/cli.py"))
+
+    tree = ast.parse(serve_src)
+    helper = next((node for node in ast.walk(tree)
+                   if isinstance(node, ast.FunctionDef) and node.name == "_recording_bridge_autostart"), None)
+    helper_src = ast.unparse(helper) if helper is not None else ""
+    check("P20 the flag can only ever turn autostart off; silence means upstream's own behaviour",
+          "return False" in helper_src and "resolve_recording_bridge_autostart" in helper_src
+          and "return True" not in helper_src, helper_src.replace("\n", " | "))
+
+    context = _profile_config_context()
+    if context is not None:
+        info("P20 this machine's config autostarts the bridge",
+             resolve_recording_bridge_autostart(context.config))
+
+
+def check_plugin_router_mounting() -> None:
+    """P21：额外路由靠 entry point 挂，而且必须赶在 UI catch-all 之前。
+
+    catch-all 是 `/{path:path}`，挂错顺序的话 `/v1/...` 会被前端兜底吞成 200 HTML，那条路就悄悄哑了。
+    """
+    import importlib.metadata as metadata
+
+    from fastapi import FastAPI
+    from munk.adapters.local_api.app import (
+        LOCAL_API_ROUTER_ENTRY_POINT_GROUP,
+        create_local_api_app,
+        include_plugin_routers,
+    )
+
+    declared = [ep.name for ep in metadata.entry_points(group=LOCAL_API_ROUTER_ENTRY_POINT_GROUP)]
+    check("P21 entry point: the table route is declared by the installed package",
+          "pointcheck_table" in declared, f"group={LOCAL_API_ROUTER_ENTRY_POINT_GROUP} found={declared}")
+
+    app = FastAPI()
+    mounted = include_plugin_routers(app)
+    paths = {getattr(route, "path", "") for route in app.routes}
+    check("P21 mount: the declared router comes back as mounted",
+          "pointcheck_table" in mounted, f"mounted={mounted}")
+    check("P21 mount: POST /v1/pointcheck/plans:import-table is on the app",
+          "/v1/pointcheck/plans:import-table" in paths,
+          sorted(path for path in paths if "pointcheck" in path))
+
+    real_entry_points = metadata.entry_points
+
+    class _BrokenEntryPoint:
+        name = "broken_plugin"
+
+        def load(self):
+            def _boom():
+                raise RuntimeError("plugin module missing")
+
+            return _boom
+
+    try:
+        metadata.entry_points = lambda **kwargs: (
+            [_BrokenEntryPoint()] if kwargs.get("group") == LOCAL_API_ROUTER_ENTRY_POINT_GROUP
+            else real_entry_points(**kwargs)
+        )
+        sick_app = FastAPI()
+        baseline = len(sick_app.routes)  # FastAPI 自己那几条 docs/openapi 路由
+        check("P21 fault isolation: a plugin that raises costs it its own route, not the Local API",
+              include_plugin_routers(sick_app) == [] and len(sick_app.routes) == baseline,
+              f"routes {baseline} -> {len(sick_app.routes)}")
+    finally:
+        metadata.entry_points = real_entry_points
+
+    app_src = source("src/munk/adapters/local_api/app.py")
+    check("P21 ordering: plugin routers are included before the UI catch-all is built",
+          "include_plugin_routers(app)" in app_src
+          and app_src.index("include_plugin_routers(app)") < app_src.index("build_ui_router("))
+    check("P21 ordering: the catch-all really is the last router upstream mounts",
+          "app.include_router(\n        build_ui_router(" in app_src
+          and "UI catch-all" in app_src)
+    check("P21 the catch-all is a path wildcard, which is why the order matters",
+          '@router.get("/{path:path}"' in source("src/munk/adapters/local_api/ui_routes.py"))
+
+    served = create_local_api_app(enable_mcp=False, start_recording_bridge=False)
+    served_paths = [getattr(route, "path", "") for route in served.routes]
+    check("P21 on the real app the table route is reachable and the catch-all stays last",
+          "/v1/pointcheck/plans:import-table" in served_paths
+          and served_paths[-1] == "/{path:path}",
+          f"{len(served_paths)} routes, last={served_paths[-1] if served_paths else '<none>'}")
+
 
 
 def check_plan_run_progress() -> None:
@@ -291,20 +588,13 @@ def check_plan_run_progress() -> None:
     行为级而不是 grep 级：真的调一次上游的 normalizer，并用 AST 找出源码里所有
     `_update_operation_progress(...)` 的 kwargs，逐条喂进去。
     """
-    import ast
-
     from munk.services.errors import OperationPayloadValidationError
     from munk.services.operations.payload_normalization import normalize_operation_progress_payload
 
-    service_path = REPO / "src/munk/services/plan_execution_service.py"
-    tree = ast.parse(service_path.read_text(encoding="utf-8"))
-    kwargs_sets: list[dict[str, None]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Attribute) and func.attr == "_update_operation_progress":
-            kwargs_sets.append({keyword.arg: None for keyword in node.keywords if keyword.arg})
+    kwargs_sets = [
+        call_kwargs(node)
+        for node in ast_call_sites("src/munk/services/plan_execution_service.py", "_update_operation_progress")
+    ]
     check("plan_execution_service reports progress from every expected place",
           len(kwargs_sets) == 3, f"found {len(kwargs_sets)} call sites")
 
@@ -332,14 +622,44 @@ def check_plan_run_progress() -> None:
               all(key in stored for key in kwargs if key != "phase"), sorted(stored))
 
 
+def check_no_launcher_left() -> None:
+    """launcher 删干净了才算"起服务只剩官方入口"：任何还叫你去跑它的源码或文档都在这儿露出来。
+
+    扫源码和文档，跳过构建产物与虚拟环境。本文件不扫（锚点串就是从文件名拼出来的，扫自己是死循环），
+    `LOCAL_PATCHES.md` 也不在目录里——它是变更登记，"这段能力原先挂在 launcher 里"是它该保留的历史。
+    """
+    launcher = "serve_" + "munk_api.py"
+    launcher_path = REPO / "packages/agents/pointcheck-runner/scripts" / launcher
+    skip_dirs = {".git", ".venv", "node_modules", "__pycache__", "dist", ".munk", "build", ".pytest_cache"}
+    mentions: list[str] = []
+    for root in (REPO / "src", REPO / "packages", REPO / "docs", REPO / "sidecars"):
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or skip_dirs & set(path.relative_to(REPO).parts):
+                continue
+            if path.suffix not in {".py", ".md", ".toml", ".sh", ".ps1", ".json", ".ts", ".tsx"}:
+                continue
+            if launcher in path.read_text(encoding="utf-8", errors="ignore"):
+                mentions.append(str(path.relative_to(REPO)))
+    check("the serve launcher is retired: no source or instruction doc still points at it",
+          not mentions and not launcher_path.exists(), f"mentions={mentions}")
+    info("launcher file on disk", "已删除" if not launcher_path.exists() else f"仍在 {launcher_path.relative_to(REPO)}")
+
+
 def main() -> int:
     bootstrap_repo_paths()
     check_case_budget()
     check_judge_tool_budget()
     check_plan_run_progress()
     check_device_discovery_isolation()
+    check_runner_runtime_selection()
     check_post_run_child_switches()
-    check_recording_bridge_launcher()
+    check_child_operation_home()
+    check_recording_bridge_command()
+    check_recording_bridge_autostart()
+    check_plugin_router_mounting()
+    check_no_launcher_left()
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0
 

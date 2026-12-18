@@ -15,10 +15,17 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8.0.0"]
 
-# 有意不声明 [project.entry-points."munk.runner.runtimes"]：
-# 两个 runner runtime 并存且调用侧不传 runtime_name 时，resolve_runner_runtime_factory()
-# 会抛 RunnerRuntimeConflictError（packages/agents/runner-agent-api/src/munk/running/runtime.py）。
-# 挂载由 scripts/serve_munk_api.py 替换模块全局 list_runner_runtime_factories() 完成，上游 0 行改动。
+# 两个 runner runtime 并存时 resolve_runner_runtime_factory() 会抛 RunnerRuntimeConflictError
+# （packages/agents/runner-agent-api/src/munk/running/runtime.py），所以选哪个由配置说了算：
+# profile 的 config.yaml 写 `local.runner_runtime.runtime_name: pointcheck`（P18）。
+# 不写这条配置就是"没选"，报错原文由上游给，我们不在这里替它做默认值。
+[project.entry-points."munk.runner.runtimes"]
+pointcheck = "pointcheck.munk_runtime:build_runner_runtime_factory"
+
+# P21：create_local_api_app() 扫这个组，把"点检表 → plan"那条路由挂上，
+# 所以起服务用官方 `munk serve` 也带着它，不再需要一个我们自己的 launcher。
+[project.entry-points."munk.local_api.routers"]
+pointcheck_table = "pointcheck.table_import_api:build_table_import_router"
 
 [tool.uv.sources]
 munk-runner-agent-api = { path = "../runner-agent-api", editable = true }

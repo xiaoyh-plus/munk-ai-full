@@ -3,8 +3,8 @@
 新写的只有"把表读成 raw_plan"这一步（`pointcheck.table_plan`，和命令行
 `scripts/import_table_to_plan.py` 共用同一份）；落库直接调上游
 `PlanImportService.import_plan`，所以 case 校验、plan_id 生成、写存储都和页面里
-"导入 JSON"走同一条路径。路由由 `scripts/serve_munk_api.py` 用 include_router 挂上去，
-Munk 本体 0 行改动。
+"导入 JSON"走同一条路径。路由由 `pyproject.toml` 里登记的 `munk.local_api.routers` entry point
+交给 `create_local_api_app()` 挂载，所以官方 `munk serve` 起来就带着它；挂载机制见 LOCAL_PATCHES.md 的 P21。
 """
 from __future__ import annotations
 
