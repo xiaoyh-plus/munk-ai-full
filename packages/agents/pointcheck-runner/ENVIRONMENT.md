@@ -46,6 +46,8 @@ bash scripts/setup.sh
 
 > `check_env.sh` 的 node 那条量三层：本终端、`env -i` 起的非交互 shell（只读得到 `.zshenv` 那类每次启动生效的文件）、真在跑的 `munk serve` 进程自己的 PATH（`ps eww`）。起录屏桥的是 serve，所以只有最后一层绿了点录制才不 503；serve 没在跑时才轮到前两层。python 那条默认只看 PATH 上的 `python3`/`python`，venv 建好后要让它量 venv 就写 `MUNK_PYTHON=.venv/bin/python bash scripts/check_env.sh`。
 
+> 「配置生效」那条**不在脚本里判定，是去问在跑的那个服务**：`GET /v1/pointcheck/readiness`（`?fmt=text` 给人和脚本看）。判据长在 `src/pointcheck/readiness_api.py`，逐项调用上游运行期用的同一批 resolver，所以"自检绿"和"跑起来真生效"是同一件事；脚本里再写一份 YAML 解析就成了第二份真相。它报七项：`runner_runtime.runtime_name`、`post_run.knowledge_post_action`、`post_run.optimize_case`、`agents.judge.tool_budget` 这四项**每次运行现读**，改完不用重启；`recording_bridge.autostart` **只在起服务时读一次**，改完必须重启 serve（这条自检还会看 16900 上实际有没有人在监听：自启关着却有监听 = 残留进程或改了没重启）；最后一项看这个进程扫不扫得到 `pointcheck` 的 runner entry point（换了机器忘了 `pip install -e` 就红在这里）。服务没起时它只会 WARN 说"问不到"——这条检查的意义就是问进程，不是问文件。
+
 ## 换机器时的已知约束
 
 - **源码获取**：国内直连 `git clone` 会中断，用 `https://ghfast.top/` 前缀；基线与补丁登记在 `munk-ai-full/LOCAL_PATCHES.md`。
@@ -64,13 +66,13 @@ bash scripts/setup.sh
 
 | 东西 | 在新机器上的来源 |
 |---|---|
-| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、103 条离线回归） | 在仓里，clone 就有 |
+| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、110 条离线回归） | 在仓里，clone 就有 |
 | 上游 P1–P21 补丁 + U1–U10 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据；P22 当天撤销） | 在仓里 |
 | `apps/web-ui` 前端源码与 `package-lock.json` | 在仓里 |
 | Python 虚拟环境 `.venv` | **不在**——跑 `setup.ps1`（先 `-DryRun`）重建 |
 | `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; VITE_MUNK_UI_ENTRIES=pointcheck npm run build`。**不带这个变量重建会得到上游的全量菜单**（P16 的入口收敛是构建期的开关，默认全开，为的是不改动上游那 5 条断言入口存在的用例） |
 | 录屏 sidecar：`sidecars/recording-bridge-local/` 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | **不在**（前两个 gitignore，`server.bin` 是显式下载的）——**不用录屏就整段跳过**。要用按 `LOCAL_PATCHES.md`"运行期依赖"第 5 条三步走（npm install → tsc → `fetch-scrcpy-server 3.3.3`），P14 让它不再要求 pnpm。**node 没有配置键可指**：`_build_command` 只按起 serve 那个进程的 PATH 找 `pnpm`/`node`（我们加过 `MUNK_NODE_BIN` + `local.recording_bridge.node_bin` 那套三层查找，2026-12-18 撤销，见 P22），所以新机器要把 node 目录写进 **`~/.zshenv`**（实测非交互 `zsh -c` 读 `.zshenv`、不读 `.zshrc`）再重启 serve；找不到时点录屏报 503，原文就写着"只按起 serve 那个进程的 PATH 查找" |
-| 模型通道（base_url / model / api_key）与运行期配置：`local.runner_runtime.runtime_name: pointcheck`（P18）、`local.post_run.*`（P19）、`local.recording_bridge.autostart`（P20）、`local.agents.judge.tool_budget: 0`（P7），都在 profile 根的 `config/config.yaml`（Windows `%LOCALAPPDATA%\MunkAI\`；macOS `~/Library/Application Support/MunkAI/`） | **不在**，也不该进仓——新机器要手填一次。**少了 `runner_runtime.runtime_name` 这条，起服务后每行都会撞 P18 的 runtime 冲突** |
+| 模型通道（base_url / model / api_key）与运行期配置：`local.runner_runtime.runtime_name: pointcheck`（P18）、`local.post_run.*`（P19）、`local.recording_bridge.autostart`（P20）、`local.agents.judge.tool_budget: 0`（P7），都在 profile 根的 `config/config.yaml`（Windows `%LOCALAPPDATA%\MunkAI\`；macOS `~/Library/Application Support/MunkAI/`） | **不在**，也不该进仓——新机器要手填一次。**少了 `runner_runtime.runtime_name` 这条，起服务后每行都会撞 P18 的 runtime 冲突**。手填完别靠眼看：起服务后跑一次 `check_env`，或直接开 `http://127.0.0.1:16888/v1/pointcheck/readiness?fmt=text`，它给的是**这个进程实际读到的生效值**（判据见上一条说明） |
 | A2 导入出来的 plan（`%LOCALAPPDATA%\MunkAI\assets\plans\android-settings\plan_*.json`） | **不在**——重跑 A2 即可（或页面「导入」直接选那张表，`.csv` / `.xlsx` 都吃，P17），但会得到一个**新的 plan_id** |
 | 历史 run 与产物（`%LOCALAPPDATA%\MunkAI\runs\*`） | **不在**——只能当留档，新机器不复现 |
 | Route B 用的 `<repo>/.munk/assets/plans/android-settings/smoke.json` 和它的日志/截图 | **不在**（gitignore）——要么按 fixtures 重建，要么直接走 Route A |
@@ -81,4 +83,5 @@ bash scripts/setup.sh
 `npm install && npm run build` → `check_env.ps1` → 给 adb：跑上游自带的取件脚本 `scripts/device/download_android_platform_tools.py --version-config config/build/runtime-version.json --destination-root android-adb`（**只跑这一条，不要建软链**）→
 **两样东西要落在 Local API 进程看得见的地方**（进程的环境是起的时候定死的，改完必须重启它）：node 目录要在那台机器**每次启动都生效**的 PATH 里（macOS 是 `~/.zshenv`，`.zshrc` 只管交互式 shell；Windows 用用户级环境变量），`munk` 这个命令本身要么先激活 `.venv` 要么写全路径——实测新开的终端里 `command -v munk` 是找不到的 →
 `munk serve --port 16888`（要用脚本省掉规划那一发就在此之前设 `MUNK_POINTCHECK_PROVIDER=script`）→
+**再跑一次 `check_env`**：这一次服务在跑，"配置生效"那条会替你把上面四个 key 和 node 的 PATH 一起核对掉（离线回归覆盖不到"装在进程里"的东西）→
 A2 导入并记下新 plan_id → A4 单行 POST。真机那一步之前，先跑 Route C 的离线回归确认代码是好的。

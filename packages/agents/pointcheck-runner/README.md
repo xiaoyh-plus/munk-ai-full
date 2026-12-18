@@ -133,12 +133,12 @@ munk serve --port 16888
 | 我们的执行器被看见 | `packages/agents/pointcheck-runner/pyproject.toml` 里登记的 `munk.runner.runtimes` entry point（包必须 editable 装进 `.venv`，改过 pyproject 要重装一次才刷新元数据） |
 | 选哪个执行器 | profile 配置 `local.runner_runtime.runtime_name: pointcheck`（P18）。两个 runtime 并存又不写这条，上游自己抛 `RunnerRuntimeConflictError` |
 | 两条 post-run 子操作的成本开关 | profile 配置 `local.post_run.knowledge_post_action` / `optimize_case`（P19） |
-| 点检表导入那条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载（P21） |
+| 点检表导入 + 配置生效自检两条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载（P21） |
 | 录屏 sidecar 起不起、node/pnpm 上哪找 | profile 配置 `local.recording_bridge.autostart`（P20）+ `_build_command` 的 npm 兜底（P14/P20）；node/pnpm **只按起 serve 那个进程的 PATH 找**，我们为它加过 env 和配置键，2026-12-18 又撤了（P22 撤销记录）；`munk serve --disable-recording-bridge` 是 autostart 那条的命令行形态 |
 
-所以**换了配置要重启 `munk serve` 才生效**，改了上游 Python 同理。挂载没生效时终端不会给你任何提示，用这三条判活：
-`GET /v1/devices` 返 200、`GET` 打开页面能看到设备、跑一次
-`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-18 撤掉 P22 后实跑 69 项、0 failure、6 条 INFO 只描述本机，一个 token 都不发）。
+**这几条配置不是都要重启**：`runner_runtime` / `post_run` / `agents.judge.tool_budget` 是每次运行现读的（上游 `MachineCommandService._require_resolved_config` 每个操作都重新解析一遍配置文件，`load_config_context` 没有缓存），改了下一行就生效；只有 `recording_bridge.autostart` 在起服务那一刻读一次（`serve_command.py:115`）；改上游的 Python 源码同理，必须重启。**不用背这张表**——`GET /v1/pointcheck/readiness?fmt=text` 会逐项告诉你生效值和它是哪一类。挂载没生效时终端不会给你任何提示，用这几条判活：
+`GET /v1/devices` 返 200、`GET` 打开页面能看到设备、`GET /v1/pointcheck/readiness` 返 JSON（返 HTML 就是路由没挂上，被 UI catch-all 吞了）、跑一次
+`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-18 加完配置自检实跑 77 项、0 failure、6 条 INFO 只描述本机，一个 token 都不发）。
 
 想整份退回官方执行器做对照，把配置那行改成 `runtime_name: local` 再重启。想省掉我们规划那一发，
 起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`（这条仍是环境变量，我们的 provider 代码读它）。
@@ -201,6 +201,10 @@ Munk 自己的 profile 根下（Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Libr
 
 **App 已经建好之后不必再开终端**：页面 `测试` → 「创建测试计划」→「导入」，文件框直接选 `.xlsx` 或 `.csv`（P17，
 后端是 `POST /v1/pointcheck/plans:import-table`，由 `munk.local_api.routers` entry point 挂载，**改了这条要重启 serve**）。
+同一个组还挂了 `GET /v1/pointcheck/readiness`（`?fmt=text` 直接读）：**它报的是这个服务进程实际读到的生效值**——
+`runner_runtime.runtime_name`、两条 `post_run.*`、`agents.judge.tool_budget` 每次运行现读，`recording_bridge.autostart`
+只在起服务时读一次（所以要重启），另附一条"16900 上现在到底有没有人在监听"的观察值。判据全在
+`src/pointcheck/readiness_api.py`，逐项调用上游运行期用的那批 resolver，`check_env` 只是去问它、不再自己解析 `config.yaml`。
 xlsx 用零依赖自研读取（zip + ElementTree），**不装 openpyxl**；因此 Excel 把 `001` 存成数字时拿回来的是 `1`，日期样式不还原，
 只读第一个 sheet，`.xls`（97-2003 二进制）不支持。表缺列、入口不合法、断言类型不认识、编号重复、尾部说明行这些不会静默——
 弹窗会把 `warnings` 念完再让你进 plan；表头在前 10 行里都认不出来直接 422 `table_header_not_found`（这种表导进去一定是空壳 plan）；
@@ -270,13 +274,13 @@ app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由�
 # 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
 $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在，69 项（0 failure，2026-12-18 撤掉 P22 后实跑）
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在 + 配置生效自检的判据，77 项（0 failure，2026-12-18 实跑）
 cd packages/agents/pointcheck-runner
-python -m unittest discover -s tests -t tests        # 103 条
+python -m unittest discover -s tests -t tests        # 110 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
-**2026-12-18 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 69 项 0 failure（6 条 INFO）、`unittest` 103 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。早前 12-17 那轮是 33 项 / 74 条，差额是 P18–P21（拆掉 serve 脚本后新增的检查）和这期间补的用例；同一天为录屏加过 node 查找配置（P22），当天撤销，检查项也随之减回去。
+**2026-12-18 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 77 项 0 failure（6 条 INFO）、`unittest` 110 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。早前 12-17 那轮是 33 项 / 74 条，差额是 P18–P21（拆掉 serve 脚本后新增的检查）和这期间补的用例；同一天为录屏加过 node 查找配置（P22），当天撤销，检查项也随之减回去；再加 6 项 / 7 条是配置生效自检那条路由（判据在服务端，check_env 只问不判）。
 
 ### 读结果时的四条边界
 
@@ -339,7 +343,7 @@ children 全为 0（P11/P12 在 plan 子 case 路径上同样封住）；010 那
 **同日 P16 的入口收敛在浏览器里实测过**（`VITE_MUNK_UI_ENTRIES=pointcheck` 重建 `dist`）：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩两项，设备页卡片的「录屏」按钮与「创建测试计划」下拉里的「新建」都收掉，而 `http://127.0.0.1:16888/recording` 直达仍能打开录制工作台——**藏入口，没删功能**。`npx vitest run`（不带 env）= 169 passed / 2 failed，那两条红灯在 HEAD 的独立 worktree 里同样失败，是基线既有问题。
 **同日 P17：页面里直接选一张表就出 plan**（`tables/settings.csv` 那 10 行 → `plan_20261218073029_a3a7e51c`，落库文件里 `source_metadata` 带着 `entry/assert_type/assert_target`，010 那种主观行只有 `page/row_no/fingerprint`；导入后自动跳 plan 详情页）。
 **同日补上 `.xlsx`（零依赖自研读取，没装 openpyxl）**：用 openpyxl 独立造一份真 OOXML（第 1 行合并大标题 + 第 2 行表头 + 单元格内换行 + 多余的「说明」sheet）从页面选进去 → `plan_20261218080645_3eb0c346`，10 条 case，弹窗原样回显"表头在第 2 行，之前 1 行按标题跳过"，读完警告才让跳转。
-畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件 **103 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
+畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件 **110 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
 
 未验证：`order_for_reuse` 那条接屏优化在真机上仍未验过（**而且它在整表跑法里不生效**——plan 的每条子操作各自起一台设备会话，
 `running/operation_service.py:112-190` 建子操作时 `requires_device=False`、`services/running/runtime_host.py:121-132` 在每条子操作里重新 open，12-18 那发也确实是每行都从复位开始）；

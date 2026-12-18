@@ -112,7 +112,7 @@ P1–P21 见下面逐条（P22 加了当天又撤销，条目仍留在原位占�
 - **落位事故的实测记录（2026-12-06）**：上面这行第一次是插在 `class JudgeRuntimeService` 体内的，`def judge()` 因此变成嵌套函数，真机 run 报 `'JudgeRuntimeService' object has no attribute 'judge'`。现该helper 在类定义之前（模块级）。换基线重新打补丁时，务必 `python -c "import ast;..."` 或直接断言 `"judge" in vars(JudgeRuntimeService)`，别只看 diff。
   - `src/munk/config/schema.py:41` `AgentModelConfig` 增 `tool_budget: int | None = None`
 - 症状/动机：上一条真机 run 的 judge 转录是 2 请求 2 响应：13,007 + 13,615 input，`cached_input_tokens` 全 0（百炼没有给回前缀缓存）。多出来的那一轮只新增 608 token 内容（tool 返回 1,587 字符），代价是把整段 prompt 连同一张 74,581 字节、与 runner 同一 sha256 的截图重发一遍——13,615 ≈ 单行 33,753 的 **40%**。judge 占单行 79%，这是唯一能把单价本身压下来的改动。
-- 改动：给 judge 一个"读工具轮数"开关，`0` 表示只出一次模型请求。默认仍是 2，上游行为不变。我们的生效配置在 Munk profile 根的 `config/config.yaml`（Windows：`%LOCALAPPDATA%\MunkAI\config\config.yaml`；macOS：`~/Library/Application Support/MunkAI/config/config.yaml`）的 `local.agents.judge.tool_budget: 0`（放 local 层，避免随 shared 层同步出去）。judge 首轮 prompt 已含 `[PRIMARY_EVIDENCE]` 摘要与终点截图，短行不需要再读一次。生效性先零成本验过：`packages/agents/pointcheck-runner/scripts/replay_judge.py` 的 dry-run 打印 `judge tool_budget in effect: 0`，且重建 prompt 与线上那份 9,047 字符逐字一致。
+- 改动：给 judge 一个"读工具轮数"开关，`0` 表示只出一次模型请求。默认仍是 2，上游行为不变。我们的生效配置在 Munk profile 根的 `config/config.yaml`（Windows：`%LOCALAPPDATA%\MunkAI\config\config.yaml`；macOS：`~/Library/Application Support/MunkAI/config/config.yaml`）的 `local.agents.judge.tool_budget: 0`（放 local 层，避免随 shared 层同步出去）。judge 首轮 prompt 已含 `[PRIMARY_EVIDENCE]` 摘要与终点截图，短行不需要再读一次。生效性先零成本验过：`packages/agents/pointcheck-runner/scripts/replay_judge.py` 的 dry-run 打印 `judge tool_budget in effect: 0`，且重建 prompt 与线上那份 9,047 字符逐字一致；这个生效值现在还由服务进程自己报出来（`GET /v1/pointcheck/readiness`，见 P21），`check_env` 不再自己解析配置。
 - **代价（2026-12-17 模拟器实测，补上原先的"未测"）**：budget=0 下四行的 `result.json.token_usage`（整行，含我们规划那一发）与端到端耗时（run 目录 `run.log` → 最后一个产物的 mtime）分别是
   - 004 `passed` 3,899 tok（judge 3,215 / 规划侧 684）· 24.5 s；005 `passed` 4,000（judge 3,290）· 24.3 s；006 `passed` 4,051（judge 3,398）· 22.7 s；010 `inconclusive` 6,002（judge 4,659，另 3 发是我们自己的规划 + 看图判）· 32.6 s。
   - 对照 12-10 那次 budget=2 的同表单行（`run_20261210_102202_741126_0651c9dd`）：**23,829 tok / 40.07 s**（`diagnostics.started_at→finished_at`；judge 自己占 23,217 / 4 请求）。
@@ -313,12 +313,12 @@ P1–P21 见下面逐条（P22 加了当天又撤销，条目仍留在原位占�
 
 ### P21 Local API 加扩展点 `munk.local_api.routers`（额外路由不再需要我们的入口脚本）
 
-- 状态：已改（2026-12-18，路由在官方 serve 上真发过一次导入并落库）
-- 位置：`src/munk/adapters/local_api/app.py:41`（`include_plugin_routers()` + `LOCAL_API_ROUTER_ENTRY_POINT_GROUP`）、`app.py:147`（`create_local_api_app` 里在 UI catch-all 之前调用它）、`packages/agents/pointcheck-runner/pyproject.toml`（`[project.entry-points."munk.local_api.routers"] pointcheck_table = "pointcheck.table_import_api:build_table_import_router"`）
+- 状态：已改（2026-12-18，路由在官方 serve 上真发过一次导入并落库；同日这个组里又挂了第二条只读路由 `/v1/pointcheck/readiness`，配置生效自检的判据就在它上面）
+- 位置：`src/munk/adapters/local_api/app.py:41`（`include_plugin_routers()` + `LOCAL_API_ROUTER_ENTRY_POINT_GROUP`）、`app.py:147`（`create_local_api_app` 里在 UI catch-all 之前调用它）、`packages/agents/pointcheck-runner/pyproject.toml`（`[project.entry-points."munk.local_api.routers"]` 里两条：`pointcheck_table` → `pointcheck.table_import_api:build_table_import_router`、`pointcheck_readiness` → `pointcheck.readiness_api:build_readiness_router`）
 - 症状/动机：`POST /v1/pointcheck/plans:import-table`（P17）原先由我们的脚本 `include_router` 挂上去，官方入口没这条。上游给 judge/runner/device/plan 等都有 entry point 组，唯独 Local API 没有挂载点，所以加一个通用扩展点，而不是把点检这条硬编码进 `create_local_api_app()` 的 import 表。
 - 改动：扫 entry point 组，逐个 `entry_point.load()()` 拿 `APIRouter` 再 `include_router`；**每个插件单独 try/except**，坏插件只让它自己那条路不通，连 `_logger.warning` 都不让它掀翻整个 app；返回挂载名字列表。入口是无参可调用对象，交出 router 即可。
 - 影响面：**顺序是有意义的那一行**——必须赶在 `build_ui_router()` 的 `/{path:path}` catch-all 之前，否则 `/v1/...` 会被前端兜底吞成 200 HTML，那条路静默哑掉。上游自带的其余 96 条路由不受影响（没有插件声明时 `include_plugin_routers` 返回空列表、行为逐字同从前）。多一个组意味着多一个可被第三方包挂路由的入口，这是刻意的通用化，不是点检专用。
-- 验证（本机，零模型调用）：`check_plugin_router_mounting()` —— entry point 可见 `pointcheck_table`、`include_plugin_routers` 在裸 `FastAPI()` 上挂出 `/v1/pointcheck/plans:import-table`、塞一个 `load()` 后抛错的假 entry point 时返回 `[]` 且 app 路由数不变、源码里调用点在 `build_ui_router(` 之前、真 app（`create_local_api_app(enable_mcp=False, start_recording_bridge=False)`）97 条路由里该路径在位且最后一条是 `/{path:path}`。运行侧：官方 serve 上 `POST /v1/pointcheck/plans:import-table` 用真表返 200 并落库 `plan_20261218100739_8d05e28f`（1 条 case，无挂载告警）。
+- 验证（本机，零模型调用）：`check_plugin_router_mounting()` —— entry point 可见 `pointcheck_table` / `pointcheck_readiness`、`include_plugin_routers` 在裸 `FastAPI()` 上挂出 `/v1/pointcheck/plans:import-table` 与 `/v1/pointcheck/readiness`、塞一个 `load()` 后抛错的假 entry point 时返回 `[]` 且 app 路由数不变、源码里调用点在 `build_ui_router(` 之前、真 app（`create_local_api_app(enable_mcp=False, start_recording_bridge=False)`）98 条路由里两条路径都在位且最后一条是 `/{path:path}`。运行侧：官方 serve 上 `POST /v1/pointcheck/plans:import-table` 用真表返 200 并落库 `plan_20261218100739_8d05e28f`（1 条 case，无挂载告警）；`GET /v1/pointcheck/readiness?fmt=text` 在官方 serve 上返七项全绿（12-18 实测 pid 59218，含 `recording_bridge.autostart=false` 与 16900 无人监听），`check_env.sh` 的「配置生效」就是去 grep 这份文本（服务没起或端口不对时它 WARN 说"问不到"，不自己判定）。
 - 换基线时的判定方法：`grep -n "LOCAL_API_ROUTER_ENTRY_POINT_GROUP" src/munk/adapters/local_api/app.py`；若上游自己加了插件路由机制，改用官方的组名并撤掉这个函数。
 
 ### P22 （**已撤销**，2026-12-18 当天加了又删）录屏 sidecar 的 node 位置进配置
@@ -462,8 +462,8 @@ packages/agents/pointcheck-runner/
 ├── README.md               怎么起、怎么测、表怎么填、哪些不进版本库
 ├── PLAN.md / ENVIRONMENT.md
 ├── src/pointcheck/         model table plan ui check runner backend provider report cli
-│                           + munk_backend munk_runtime + fixtures/
-├── tests/test_offline.py   103 条离线回归（含 MunkArtifactShapeTests）
+│                           + munk_backend munk_runtime table_import_api readiness_api + fixtures/
+├── tests/test_offline.py   110 条离线回归（含 MunkArtifactShapeTests）
 ├── scripts/                _bootstrap.py（仓库根与 sys.path 的唯一来源）+ 6 个入口脚本 + setup/check_env 两对
 ├── env/                    uv.lock 生成的 constraints 与对齐清单（换机器重建用）
 ├── tables/                 模板与自造样例，不含真实点检表
