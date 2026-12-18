@@ -13,6 +13,7 @@ import {
 
 import { routes } from '@/app/router/routes'
 import type { SidebarNavigationItem } from '@/app/router/routeMeta'
+import { isEntryPointShown } from '@/shared/lib/uiProfile'
 
 const sidebarIcons = {
   dashboard: LayoutDashboard,
@@ -32,7 +33,7 @@ function isSidebarFeature(feature: string): feature is keyof typeof sidebarIcons
 }
 
 export const sidebarNavigationItems: SidebarNavigationItem[] = routes
-  .filter((route) => route.meta?.sidebar === true)
+  .filter((route) => route.meta?.sidebar === true && isEntryPointShown(route.meta.feature ?? ''))
   .map((route) => {
     if (typeof route.name !== 'string') {
       throw new Error(`Sidebar route is missing a string name: ${route.path}`)

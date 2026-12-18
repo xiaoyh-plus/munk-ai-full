@@ -9,6 +9,7 @@ import AppEmptyState from '@/shared/components/AppEmptyState.vue'
 import { LocalApiClientError } from '@/shared/api/client'
 import type { DeviceDescriptor, DeviceDiscoveryFailure } from '@/shared/api/recording'
 import { translateErrorCode } from '@/shared/i18n/errorMessages'
+import { isEntryPointShown } from '@/shared/lib/uiProfile'
 import { useDeviceDiscoveryQuery } from '@/features/devices/queries/useDeviceDiscoveryQuery'
 
 const { t } = useI18n()
@@ -186,7 +187,7 @@ function capabilitySummary(device: DeviceDescriptor): string {
           <p class="text-sm leading-6 text-text-secondary">{{ capabilitySummary(device) }}</p>
         </div>
         <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
-          <RouterLink class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/recording">{{ t('devices.actions.recording') }}</RouterLink>
+          <RouterLink v-if="isEntryPointShown('recording')" class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/recording">{{ t('devices.actions.recording') }}</RouterLink>
           <RouterLink class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/runs">{{ t('devices.actions.runs') }}</RouterLink>
         </div>
       </article>

@@ -231,6 +231,28 @@ git format-patch v0.34.1 -o patches/
 - 换基线时的判定方法：`grep -n "_update_operation_progress(" src/munk/services/plan_execution_service.py` 看是否已带 `phase=`；或 `grep -n "phase" src/munk/services/running/operation_payload_models.py` 看 `RunPlanProgressPayload.phase` 是否已给默认值。任一成立本条作废。
 - **上游没有这条修复（2026-12-18 核对）**：最新 release/tag 仍是 `v0.34.1`（2026-08-19），就是我们的基线；`main`（`824d683`，2026-10-07）只多两笔提交，把整个工程移进 `munk-test/`，`git diff 142a678:src 824d683:munk-test/src` 为空——代码一字未改，那三处调用点在新路径下原样缺 `phase`（`munk-test/src/munk/services/plan_execution_service.py:123/134/156`），模型也仍写 `phase: str`。**结论：跟上游解决不了这条，P15 必须自维护**；而且真要跟 main 还得先改 `_bootstrap` 的仓库根探测（现在按"同时有 `src/munk` 与 `packages` 的目录"找，main 的根下只有 `munk-test/`）。上游仓库最后一次 push 是 2026-10-07，仓库只有 1 个 open issue，没人提过这条。
 
+### P16 web-ui 入口收敛（临时交付用，默认全开，带 env 才收）
+
+- 状态：**已改并在浏览器实测**（2026-12-18，`http://127.0.0.1:16888/`，中文界面）。性质是**临时**：一条 `git revert` 就能整体撤掉，不带 env 重建 `dist` 也立刻回到上游全量入口。
+- 动机：复用 munk-ai 的 web-ui 后，侧边栏九项里点检实际用不到五项，交付演示时反而要解释"这个云端、这个录屏是干嘛的"。用户要求"把没用到的功能在前端里不显示"，并明确**不要删功能**。
+- 位置与内容（全部在 `apps/web-ui/`，6 个文件）：
+  - 新增 `src/shared/lib/uiProfile.ts`：`VITE_MUNK_UI_ENTRIES === 'pointcheck'` 时把 `schedules / recording / apps / cloud / ai-plan-creation` 记入隐藏集，导出 `isEntryPointShown(entry)`。放 `shared/lib` 是因为 `features/*` 不能反向依赖 `app/*`（全仓没有一个 feature 文件 import `@/app/...`，这条依赖方向不能由我们破坏）。
+  - `src/app/shell/navigation.ts:35` 的过滤器加一个条件——**侧边栏本来就 100% 由路由表的 `meta.sidebar` 派生，所以没有动 `routes.ts` 一行**，隐藏靠 feature 名而不是路由标志。
+  - 硬编码入口逐个 `v-if`：`features/home/pages/HomePage.vue:165`（`/recording`）与 `:174`（`/schedules`）两个快捷链接、`features/devices/pages/DevicesPage.vue:189` 设备卡的「录屏」按钮、`features/tests/components/TestsShellActions.vue:39` 下拉里的「新建（AI 建 plan）」项。
+- 为什么用 env 而不是直接改默认值：`npm run test` 里 **`AppShell.spec.ts:55/56/76` 与 `HomePage.spec.ts:118/119` 断言的正是"录屏/定时/新建"这些入口在**，默认收起会让 3 条上游用例变红；把开关的默认值留成"全量"，测试跑的是默认分支，交付构建才带 `VITE_MUNK_UI_ENTRIES=pointcheck`——**上游测试一行没改**。
+- 影响面（要如实说明的三处）：
+  - 只藏入口，路由与页面都在：浏览器直达 `http://127.0.0.1:16888/recording` 仍渲染出录制工作台（实测），已落库的 schedule 照旧被后端执行，P14 的录屏 sidecar 不受影响。
+  - `features/runs/pages/RunPlansPage.vue:203` 那个「Enable schedule」复选框**没藏**：同页 `RunPlansPage.spec.ts:201/235/286` 三条用例直接依赖它。后果是——在 Run Plans 页勾上定时仍能建出一个 schedule，而侧边栏看不到它（只能从 URL `/schedules` 看）。要收掉它得连带改上游测试，等这份 profile 转正再做。
+  - 顶部那个下拉按钮的标题仍是 `tests.createTitle`（"创建测试计划"），展开后只剩「导入」一项——没动 i18n 文案，交付话术里按"导入点检表"理解。
+- 验证（本机，**0 模型调用**）：`npm run type-check` 退出码 0；`npx vitest run`（不带 env）= 169 passed / **2 failed**，那两条（`RunDetailPage > renders timeline and evidence preview`、`PlanDetailPage > creates a case from the minimum required fields…`）**在 HEAD 的独立 worktree 里同样失败**（2026-12-18 用 `git worktree add --detach /tmp/munk_base_head HEAD` 复跑确认），属基线既有红灯，与 P16 无关。`VITE_MUNK_UI_ENTRIES=pointcheck npm run build-only` 产物里入口确实收起（打包后 `new Set([...])` 五项常驻、不带 env 时该分支被折叠掉），浏览器实测：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩 查看测试/打开运行记录，设备页卡片只剩「查看运行」，下拉只剩「导入」。
+- 重建时必须带上（`dist` 不进仓，换机器 `npm run build` 会得到全量菜单）：
+  ```bash
+  export PATH="$HOME/.local/share/node/v22.23.5/bin:$PATH"   # Windows 上是仓库里那份 node
+  cd apps/web-ui && npm install
+  VITE_MUNK_UI_ENTRIES=pointcheck npm run build              # 想要上游全量菜单就去掉这个变量
+  ```
+- 换基线时的判定方法：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；若上游自己给了界面配置化的导航（设置页或 profile 文件），本条作废并改用那个开关。
+
 ## 运行期依赖（不是源码改动，但换机器必须重建）
 
 实测跑通一条 android case 所需、且**不在 `uv.lock` 的 editable 安装里自动生效**的东西：
@@ -339,7 +361,7 @@ git format-patch v0.34.1 -o patches/
 - 对照：plan-agent 那条路是全的（`plan-agent-runtime-local/service.py:218` 会把 `acceptance_criteria` 抄回 plan），所以这不是"上游没这个功能"，是**导入接口这条入口没接**。
 - 我们能用的、不改代码的那一半：`is_core_case` 有正规外部来源——`plan_execution_service.py:254` 每次跑 plan 前都会用 `CoreCaseRegistry.apply_to_cases()` 覆盖它，读的是 `<assets_root>/apps/<app_id>/core_cases.yaml`（`planning/storage.py:25-55`，形状 `cases: [{case_id: "004"}, …]`）。⚠️ 它是**以文件为准的双向覆盖**：文件里没列的行会被强制降级成非核心，所以要么把该算核心的行都写进去，要么别写。
 - **真数据已确认（2026-12-18 那发 5 行整表）**：`report.json` 实测 `acceptance_criteria=[]`、`acceptance_criteria_coverage=[]`、`metadata={}`（所以也没有 `uncovered_acceptance_criteria_indices`）、`core_case_summary="No core cases were marked in this plan."`、5 条 `case_reports` 的 `acceptance_criteria_texts` 全空。另外补一条读产物才知道的：`report.json` 里**没有 token 汇总**，聚合 `token_usage` 在 `plan_execution.json` 顶层（那发是 22,191 / 12 请求）。
-- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 P16），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
+- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 P17；P16 已被 web-ui 入口收敛占号），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
 
 ## 我们的代码在仓库里的位置（2026-12-07 迁入）
 

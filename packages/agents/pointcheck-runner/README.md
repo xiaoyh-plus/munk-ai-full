@@ -49,7 +49,7 @@ curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application
    （`op_20261218051341_5ae2fdda`：5 行全执行，3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒**）。
    Run Case 由 P9 接口侧根治能点；单行入口 `POST /v1/run/case`（A4）仍然保留，用来定位单行问题。
 2. **读的三份，按顺序**：本节（三条路和全部命令）→ 同目录 `ENVIRONMENT.md` 的"换机器时的已知约束"和"换机器后能不能接着做"
-   → 仓库根 `LOCAL_PATCHES.md`（P1–P15 补丁、U1–U10 缺陷，每条带 file:line 证据）。
+   → 仓库根 `LOCAL_PATCHES.md`（P1–P16 补丁、U1–U10 缺陷，每条带 file:line 证据）。
    **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1`（macOS/Linux 用 `check_env.sh`）的自检结果为准。
 3. **不在仓里、必须问人的三样**：① 模型通道（实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
    以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的公钥
@@ -84,7 +84,8 @@ powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scrip
 
 # 浏览器那条路的页面是静态产物，且 dist 被上游 gitignore 了，所以要自己建一次
 # 跳过这步不报错，只是 http://127.0.0.1:16888/ 返回 503 的 JSON（需要 Node ≥ 20）
-cd apps\web-ui ; npm install ; npm run build ; cd ..\..
+# VITE_MUNK_UI_ENTRIES=pointcheck 是 P16 的入口收敛开关（藏掉点检用不到的菜单），不给就是上游全量
+cd apps\web-ui ; npm install ; $env:VITE_MUNK_UI_ENTRIES = "pointcheck" ; npm run build ; cd ..\..
 ```
 
 分级前置条件与换机器已知约束在 [`ENVIRONMENT.md`](ENVIRONMENT.md)。
@@ -269,6 +270,7 @@ C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度�
 3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒（约 45 s 一行）**；五条子操作各自重建设备会话、各自落 5 张 `screenshots/raw`、
 children 全为 0（P11/P12 在 plan 子 case 路径上同样封住）；010 那行这次跑在 `_fold` 修复之后，`local_reason` 写的是"模型判定 实际 仅提供文字列表……"而不是自相矛盾的"本地断言全部通过"。
 003 判 `inconclusive` 是**表自己的语义不一致**：点检项写"能看到设备名"、预期结果只断言页面上有"蓝牙"两字，judge 直接指出两者不是一回事——按"对不上先改那一行"处理，改表不动代码。
+**同日 P16 的入口收敛在浏览器里实测过**（`VITE_MUNK_UI_ENTRIES=pointcheck` 重建 `dist`）：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩两项，设备页卡片的「录屏」按钮与「创建测试计划」下拉里的「新建」都收掉，而 `http://127.0.0.1:16888/recording` 直达仍能打开录制工作台——**藏入口，没删功能**。`npx vitest run`（不带 env）= 169 passed / 2 failed，那两条红灯在 HEAD 的独立 worktree 里同样失败，是基线既有问题。
 
 未验证：`order_for_reuse` 那条接屏优化在真机上仍未验过（**而且它在整表跑法里不生效**——plan 的每条子操作各自起一台设备会话，
 `running/operation_service.py:112-190` 建子操作时 `requires_device=False`、`services/running/runtime_host.py:121-132` 在每条子操作里重新 open，12-18 那发也确实是每行都从复位开始）；

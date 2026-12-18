@@ -11,6 +11,7 @@ import {
 } from 'radix-vue'
 
 import ImportPlanDialog from '@/features/tests/components/ImportPlanDialog.vue'
+import { isEntryPointShown } from '@/shared/lib/uiProfile'
 
 const { t } = useI18n()
 const importDialogOpen = ref(false)
@@ -36,7 +37,7 @@ function closeImportDialog() {
           <DropdownMenuItem class="flex min-h-8 items-center rounded-md px-3 py-1.5 text-sm text-text-primary outline-none transition-colors data-[highlighted]:bg-accent-soft" @select.prevent="openImportDialog">
             {{ t('tests.import.actions.import') }}
           </DropdownMenuItem>
-          <DropdownMenuItem as-child>
+          <DropdownMenuItem v-if="isEntryPointShown('ai-plan-creation')" as-child>
             <RouterLink class="flex min-h-8 items-center rounded-md px-3 py-1.5 text-sm text-text-primary outline-none transition-colors hover:bg-accent-soft" to="/tests/create">
               {{ t('tests.import.actions.new') }}
             </RouterLink>

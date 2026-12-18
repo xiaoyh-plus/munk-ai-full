@@ -8,6 +8,7 @@ import AppEmptyState from '@/shared/components/AppEmptyState.vue'
 import AppStatCard from '@/shared/components/AppStatCard.vue'
 import { LocalApiClientError } from '@/shared/api/client'
 import { translateErrorCode } from '@/shared/i18n/errorMessages'
+import { isEntryPointShown } from '@/shared/lib/uiProfile'
 import { useTime } from '@/shared/time/useTime'
 import { formatDeviceLabel } from '@/features/devices/deviceLabels'
 import { useDevicesQuery } from '@/features/devices/queries/useDevicesQuery'
@@ -162,7 +163,7 @@ function deviceLabel(deviceRef: string | null | undefined): string {
           <p class="app-section-description">{{ t('home.quickActions.description') }}</p>
         </div>
         <div class="grid gap-3">
-          <RouterLink class="flex min-h-10 items-center justify-between rounded-lg border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/recording">
+          <RouterLink v-if="isEntryPointShown('recording')" class="flex min-h-10 items-center justify-between rounded-lg border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/recording">
             <span>{{ t('home.quickActions.recording') }}</span>
           </RouterLink>
           <RouterLink class="flex min-h-10 items-center justify-between rounded-lg border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/tests">
@@ -171,7 +172,7 @@ function deviceLabel(deviceRef: string | null | undefined): string {
           <RouterLink class="flex min-h-10 items-center justify-between rounded-lg border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/runs">
             <span>{{ t('home.quickActions.runs') }}</span>
           </RouterLink>
-          <RouterLink class="flex min-h-10 items-center justify-between rounded-lg border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/schedules">
+          <RouterLink v-if="isEntryPointShown('schedules')" class="flex min-h-10 items-center justify-between rounded-lg border border-border bg-surface-default px-3 text-sm font-medium text-text-primary transition-colors hover:border-border-strong hover:bg-surface-muted" to="/schedules">
             <span>{{ t('home.quickActions.schedules') }}</span>
           </RouterLink>
         </div>
