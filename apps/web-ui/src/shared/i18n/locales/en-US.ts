@@ -163,16 +163,17 @@ export const enUS = {
     },
     import: {
       errorTitle: 'Failed to import plan',
+      tableWarningTitle: 'Plan imported, but the table needs a look',
       emptyAppsTitle: 'No apps yet',
       emptyAppsDescription: 'Create an app first, then return here to import a plan.',
       dialog: {
         title: 'Import Test Plan',
-        description: 'Choose an app, enter a plan name, and import a local plan JSON file.',
+        description: 'Choose an app, enter a plan name, and import a local plan JSON file or a pointcheck table (.xlsx / .csv).',
       },
       fields: {
         name: 'Plan name',
         appId: 'App',
-        file: 'Plan JSON file',
+        file: 'Plan JSON / pointcheck (.xlsx, .csv) file',
       },
       placeholders: {
         name: 'For example Nearby people core coverage',
@@ -189,6 +190,7 @@ export const enUS = {
         cancel: 'Cancel',
         submit: 'Import Plan',
         submitting: 'Importing...',
+        openPlan: 'Open plan',
       },
     },
     pagination: {

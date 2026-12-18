@@ -163,16 +163,17 @@ export const zhCN = {
     },
     import: {
       errorTitle: '导入计划失败',
+      tableWarningTitle: '计划已导入，表里有需要确认的地方',
       emptyAppsTitle: '暂无 App',
       emptyAppsDescription: '请先创建一个 App，再回来导入计划。',
       dialog: {
         title: '导入测试计划',
-        description: '选择目标 App，填写 plan 名称，并导入本地 plan JSON 文件。',
+        description: '选择目标 App，填写 plan 名称，导入本地 plan JSON 文件，或直接选一张点检表（.xlsx / .csv）。',
       },
       fields: {
         name: 'Plan 名称',
         appId: 'App',
-        file: 'Plan JSON 文件',
+        file: 'Plan JSON / 点检表（.xlsx、.csv）文件',
       },
       placeholders: {
         name: '例如：附近的人核心覆盖',
@@ -189,6 +190,7 @@ export const zhCN = {
         cancel: '取消',
         submit: '导入计划',
         submitting: '导入中...',
+        openPlan: '查看计划',
       },
     },
     pagination: {

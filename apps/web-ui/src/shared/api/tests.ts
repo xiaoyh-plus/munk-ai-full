@@ -1,5 +1,5 @@
 import type { components } from '../contracts/generated/local-api'
-import { client, unwrapData } from './client'
+import { client, LocalApiClientError, unwrapData } from './client'
 
 export type PlanListData = components['schemas']['PlanListData']
 export type PlanListItemData = components['schemas']['PlanListItemData']
@@ -60,6 +60,48 @@ export async function importPlan(request: PlanImportRequest): Promise<PlanImport
       body: request,
     })
   )
+}
+
+export interface PointcheckTableImportRequest {
+  app_id: string
+  name?: string
+  file_name?: string
+  table_b64: string
+}
+
+export type PointcheckTableImportData = PlanImportData & {
+  warnings?: string[]
+}
+
+type TableImportEnvelope = {
+  ok?: boolean
+  command?: string
+  data?: PointcheckTableImportData
+  error?: {
+    code?: string
+    message?: string
+    details?: Record<string, unknown>
+  }
+}
+
+// 点检表（.csv / .xlsx）走我们挂在 serve 上的那条路由（LOCAL_PATCHES 的 P17）。它不在
+// openapi/local-api.json 这份快照里，生成的 client 类型没有这个 path，所以只能直接 fetch。
+export async function importPointcheckTable(request: PointcheckTableImportRequest): Promise<PointcheckTableImportData> {
+  const response = await fetch('/v1/pointcheck/plans:import-table', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  })
+  const body = await response.json().catch(() => null) as TableImportEnvelope | null
+  if (response.ok && body?.data) {
+    return body.data
+  }
+  throw new LocalApiClientError({
+    message: body?.error?.message || response.statusText || `request failed: ${response.status}`,
+    code: body?.error?.code,
+    details: body?.error?.details ?? undefined,
+    status: response.status,
+  })
 }
 
 export async function getCaseDetail(appId: string, planId: string, caseId: string): Promise<CaseDetailData> {
