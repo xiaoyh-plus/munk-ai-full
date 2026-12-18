@@ -243,7 +243,7 @@ git format-patch v0.34.1 -o patches/
 
 ## 上游缺陷（不改上游，由我们的 launcher 兜住）
 
-以下七条都是 2026-12-06/07/08 真机跑 `run case`、`run plan` 与挂我们自己的 runtime 时实测出来的。U1 已改为上游根治（见 P6），U2/U3 由 `packages/agents/pointcheck-runner/scripts/run_case.py` 与 `packages/agents/pointcheck-runner/src/pointcheck/backend.py` 承担。
+以下八条都是 2026-12-06/07/08/17 真机跑 `run case`、`run plan` 与挂我们自己的 runtime 时实测出来的。U1 已改为上游根治（见 P6），U6 已改为上游根治（见 P15），U2/U3 由 `packages/agents/pointcheck-runner/scripts/run_case.py` 与 `packages/agents/pointcheck-runner/src/pointcheck/backend.py` 承担。U10 是代码层定位、并用 12-18 那发真整表的产物确认过报告形状，未修（修法在"改上游透传"与"绕过 importer"之间待定）。
 
 ### U1 `case.budget` 没有任何执行消费者
 
@@ -331,6 +331,15 @@ git format-patch v0.34.1 -o patches/
 - 影响我们：每条 verdict≠passed 的行都会在子操作列表里挂一条**与点检无关的红色 `optimize_case`**（P11 只封了 post action，没动 optimize），失败原因还是"plan 不存在"这种误导信息。0 token，但污染时间线和页面。plan 侧那棵树本身没坏。
 - 修法（**2026-12-10 已落，见 P12**）：两条一起做完了——① `serve_munk_api.py` 里把 `MUNK_HOME` 钉成 profile 根（根因，无条件生效），② optimize 触发默认封住，设 `MUNK_OPTIMIZE_POST_ACTION=1` 才开回来。用户 2026-12-10 的要求原话是"加个开关，现在先关掉，等之后 AI 通道稳定了再打开"。开回来之后 `--assets-root` 的 fallback 会指向 `<Munk AI home>/assets`（`cli.py` 选项帮助里写明了这条 fallback），plan 找得到，**也就是真会开始按每条失败行烧一发请求**。注意**上游没有布尔开关**：`OptimizeCasePolicy.should_trigger`（`services/optimization/policy.py:14-29`）只看 judge 给的 `needs_optimization`、`attempt_count>1` 和几个 signal，而 judge 只要认为该优化就会把 `needs_optimization` 置真（10:22 那发 006 的 `judge_result.json` 就是 `needs_optimization=true`），所以只能在我们这侧封。
 - 顺带记下同一个请求里的另一个上游毛病：子操作 `request_json` 的 `case_title` 填的是 judge 那句 summary（"The test passed based on verifying…"）而不是用例标题，说明 optimize 侧取错了字段。不影响本次失败（它死在读 plan 之前）。
+
+### U10 `/v1/plans:import` 把验收标准整条链路丢了 → 导入器产的 plan 报告永远缺覆盖率那一节
+
+- 现象（2026-12-17 读代码定位，没为它花钱跑）：整表跑完的 `report.json` 里 `acceptance_criteria=[]`、`acceptance_criteria_coverage=[]`，`metadata` 里没有 `uncovered_acceptance_criteria_indices`；`core_case_summary` 写 "No core cases were marked in this plan."。这两节正是"点检表跑完看报告"要看的东西。
+- 原因：`src/munk/planning/import_service.py:53-61` 建 `RequirementPlan` 时**只取 `name/app_id/source/version/cases/source_metadata`**，`raw_plan["acceptance_criteria"]` 读了都不读；`_normalize_cases`（`:73-94`）逐字段白名单重建 `TestCase`，`acceptance_criteria_indices` 与 `ai_guidance` 都不在其中——**就算导入器写了这两个键，接口也会静默丢掉**。而报告侧确实依赖它们：`reporting/service.py:46-61` 用 `plan.acceptance_criteria` + `case.acceptance_criteria_indices` 算覆盖，`planning/acceptance_criteria_mapping.py:125` 在列表为空时直接返回空覆盖。
+- 对照：plan-agent 那条路是全的（`plan-agent-runtime-local/service.py:218` 会把 `acceptance_criteria` 抄回 plan），所以这不是"上游没这个功能"，是**导入接口这条入口没接**。
+- 我们能用的、不改代码的那一半：`is_core_case` 有正规外部来源——`plan_execution_service.py:254` 每次跑 plan 前都会用 `CoreCaseRegistry.apply_to_cases()` 覆盖它，读的是 `<assets_root>/apps/<app_id>/core_cases.yaml`（`planning/storage.py:25-55`，形状 `cases: [{case_id: "004"}, …]`）。⚠️ 它是**以文件为准的双向覆盖**：文件里没列的行会被强制降级成非核心，所以要么把该算核心的行都写进去，要么别写。
+- **真数据已确认（2026-12-18 那发 5 行整表）**：`report.json` 实测 `acceptance_criteria=[]`、`acceptance_criteria_coverage=[]`、`metadata={}`（所以也没有 `uncovered_acceptance_criteria_indices`）、`core_case_summary="No core cases were marked in this plan."`、5 条 `case_reports` 的 `acceptance_criteria_texts` 全空。另外补一条读产物才知道的：`report.json` 里**没有 token 汇总**，聚合 `token_usage` 在 `plan_execution.json` 顶层（那发是 22,191 / 12 请求）。
+- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 P16），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
 
 ## 我们的代码在仓库里的位置（2026-12-07 迁入）
 
