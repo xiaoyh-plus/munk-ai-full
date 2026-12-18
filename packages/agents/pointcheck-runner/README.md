@@ -44,21 +44,27 @@ curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application
    设备是本机 Android 16 模拟器 `emulator-5554`（2026-12-17，judge `tool_budget: 0`，单行 judge 3.9K–4.1K token、整发 22–25 s）。
    执行链整体住在仓库 `packages/agents/pointcheck-runner/`。
    已知的跑不了的两档：**007/008**（关于页永不 idle，12-09 定为"跳过/换设备"）；**009**（AOSP-16 的 `input text` 打不进中文，见 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"）。
-   web-ui 侧：Run Plan 仍必挂（U6 未修，不烧 token），Run Case 已由 P9 接口侧根治能点；**单行最可控的入口仍是 `POST /v1/run/case`（A4）**。
+   web-ui 侧：**Run Plan 已修并真跑通（P15）**——上游 `plan_execution_service.py:123/134/156` 三处进度漏了必填的 `phase`，补上后
+   12-17 先做空 plan 的 0-token 端到端验通（`op_20261217104246_284b6635`），12-18 又用真表子集跑了第一发整表
+   （`op_20261218051341_5ae2fdda`：5 行全执行，3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒**）。
+   Run Case 由 P9 接口侧根治能点；单行入口 `POST /v1/run/case`（A4）仍然保留，用来定位单行问题。
 2. **读的三份，按顺序**：本节（三条路和全部命令）→ 同目录 `ENVIRONMENT.md` 的"换机器时的已知约束"和"换机器后能不能接着做"
-   → 仓库根 `LOCAL_PATCHES.md`（P1–P14 补丁、U1–U9 缺陷，每条带 file:line 证据）。
+   → 仓库根 `LOCAL_PATCHES.md`（P1–P15 补丁、U1–U10 缺陷，每条带 file:line 证据）。
    **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1`（macOS/Linux 用 `check_env.sh`）的自检结果为准。
 3. **不在仓里、必须问人的三样**：① 模型通道（实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
    以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的公钥
    重新加到 GitHub 才推得动；③ Munk profile 根的 `config/config.yaml` 里 `local.agents.judge.tool_budget: 0`
    （Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Support/MunkAI/`）是**为省额度设的，不是选定的默认值**，
    正式用要回上游的 2；12-17 的实测代价是"judge 不再补读屏"，短行未见质量损失，复杂行仍未测（P7）。
-4. **他定过、不要自己改主意的规矩**：一次只跑一行，绝不点整表；落点是 WLAN 屏的行不走公网通道；
+4. **他定过、不要自己改主意的规矩**：**用法是"一张表跑完看报告"（2026-12-17 明确）**，但第一次整表跑要先用可跑子集，且知道行数直接乘额度；落点是 WLAN 屏的行不走公网通道；
    判定严格按表里原文，对不上先改那一行而不是改代码；最终结论归 Munk 的 judge，**但本地断言的文字会进 judge 的 prompt，所以它的措辞必须自洽**（见顶部判定归属）；
    **不许为了省 token 做降级或多余操作**；任何上游改动都要登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
    能用离线回归（Route C）验掉的事，不要花钱发模型请求。
 5. **还悬着的决定，摆给他选，别替他定**：
-   - U6（run plan 必挂）改不改：我们 launcher 里 monkey-patch / 改上游那三行 kwargs / 不修只用单行入口；
+   - 整表跑法下报告缺的那几样要不要补（见 `LOCAL_PATCHES.md` 的 U10）：每行 `budget`（不设就走 config 的 30 步上限，成本没封顶）、
+     `is_core_case`（现在全 false → 报告写"No core cases were marked"，但这条**不用改代码**：跑 plan 前上游会用 `<assets_root>/apps/<app>/core_cases.yaml` 覆盖它，
+     只是那个文件是双向的，没列进去的行会被强制降级为非核心）、plan 级 `acceptance_criteria` + 每行 `acceptance_criteria_indices`
+     （覆盖率那一节；这两个键**走 `/v1/plans:import` 传不进去**，`import_service.py:53-94` 是字段白名单，要么改上游要么直接 `PlanStore.save`）。
    - 表里"入口"列已废弃，但 `src/pointcheck/munk_runtime.py:320` 那条 `backend.launch_entry(...)` 还要不要留；
    - `src/pointcheck/config.example.json` 里引用了一个内网交接文档的 id，公网仓要不要脱敏；
    - 根 `README.md` 顶部指向我们这段，是长期留还是交付前撤掉；
@@ -93,9 +99,11 @@ python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
 ```
 
 **为什么要设 `MUNK_ADB_PATH`**：Munk 自己的设备发现读的是 `resolve_runtime_layout().adb_path`，开发态布局下它
-指向仓库内 `android-adb/windows/platform-tools/adb.exe`（我们没带这份平台工具，`src/munk/runtime_distribution/resolver.py`）。
-不设的话 `/v1/devices?platform=android` 直接 500（`[WinError 2] 系统找不到指定的文件`，实测）。
+指向仓库内 `android-adb/<os>/platform-tools/adb`（我们没带这份平台工具，`src/munk/runtime_distribution/resolver.py:157`）。
+不设的话 `/v1/devices?platform=android` 直接 500（Windows 上实测是 `[WinError 2] 系统找不到指定的文件`；macOS 上同理找不到那条 adb 路径，本机没有单独复现这次失败，起服务时一直是带着 `MUNK_ADB_PATH` 起的）。
 注意这只影响**它**的设备列表——我们执行链的走位用的是 PATH 上的 adb，不设也能跑。
+本机 macOS 的取值是 `export MUNK_ADB_PATH="$HOME/Library/Android/sdk/platform-tools/adb"`（Android Studio 那份 SDK），
+用模拟器时它同样出现在 `/v1/devices` 里（`emulator-5554`）。
 
 启动日志里必须有这两行，否则挂载没生效：`sys.path entries added: N (repo=…munk-ai-full)` 和
 `MUNK_RUNNER=pointcheck：执行器=pointcheck（官方 local 本次不暴露）`。想整份退回官方执行器做对照，
@@ -128,19 +136,25 @@ python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
 ```
 
 打印里的 plan id 形如 `plan_20261206190221_5a683478`。**这条路的表、plan、run 产物都落在
-`%LOCALAPPDATA%\MunkAI\` 下（它自己的 work root），不在仓库里**，仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。
+Munk 自己的 profile 根下（Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Support/MunkAI/`），不在仓库里**，
+仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。
 
 3. 浏览器开 `http://127.0.0.1:16888/`：先在设置页把模型通道填好（base_url / model / api_key，
-   落 `%LOCALAPPDATA%\MunkAI\config\config.yaml`，不进仓库）；然后选中这个 app 的 plan，**只跑一行 case**。
+   落 `~/Library/Application Support/MunkAI/config/config.yaml`，不进仓库）；然后选中这个 app 的 plan，点 **Run Plan** 整表跑。
    跑完看三处：结论（它的 judge 出的 `passed / failed / incomplete`）、证据面板（judge 引用的屏幕文字）、
    产物图集（截图必须落 `screenshots/raw` 才会出现在这里）。
 
-   ⚠️ **v0.34.1 的这两个按钮在基线上都有问题，详情在仓库根 `LOCAL_PATCHES.md` 的 U6/U7**：
-   - **Run Plan** 必挂：约 95 ms 报 `phase: Field required`，run 目录只落 `plan.json`，**不烧 token**。仍未修（U6 悬着）。
+   - **Run Plan 已可用（P15 修掉 U6，2026-12-17）**：基线上这个按钮约 95 ms 报 `phase: Field required`，
+     现在 `plan_execution_service.py` 的三处进度上报都带上了 `phase`，Plan 页按钮和 `POST /v1/run/plan` 是同一条 service。
    - **Run Case**（用例详情页）按钮曾经永久置灰：那个页面用 `platform=all` 查设备，本机没有 iOS 工具链，接口整片 500，
      下拉框是空的。现在由接口侧按工厂隔离解决（P9）；页面侧曾改按当前 app 的平台查（P8），P9 验通后已回退。
-   命令行 `POST /v1/run/case`（见下面 A4）仍是可控性最好的单行入口；Plan 页本身能正常打开、看得到设备。
+   命令行 `POST /v1/run/case`（见下面 A4）仍是**单行调试**最可控的入口；整表用 Plan 页。
    **今天真正卡住真机 run 的不是按钮，是设备侧的注入/抓取策略**，对照表和复测命令在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
+
+   想先零成本确认链路通不通，建一个空 cases 列表是进不了 importer 的（`import_service.py:49` 拒绝空表），
+   直接拿 `PlanStore.save` 写一个只有一行、且那行落点在已授权设备上的最小 plan，或者复用本机那个
+   「U6 冒烟（空 plan）」资产（`plan_20261217104241_7bce92b3`，它绕过 importer 直接落盘，`total_cases=0`，
+   实测 `succeeded` 且 `token_usage: null`）——**它只为验证按钮和产物目录，不代表真实跑表**。
 
 4. 设了 `MUNK_POINTCHECK_PROVIDER=script` 就**省掉我们规划那一次调用**（回放 `src/pointcheck/fixtures/device_settings_script.json`，我们的执行链不发模型请求）。
    注意这只关我们的通道：Munk 的 judge 仍无条件跑，一行照样 ~3.6K token（实测 3,655）。
@@ -156,7 +170,22 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:16888/v1/run/case" `
 
 `plan_id` 用 A2 打印出来的那个（本机的 `plan_20261206190221_5a683478` 里只有一行 `001`）；路由与请求体字段见
 `src/munk/adapters/local_api/operation_routes.py:127` 和 `src/munk/adapters/shared/machine_requests.py:55`。
-这条走的是和 web-ui 完全同一个 service、同一套产物目录，只是绕开了 U6/U7 那两个坏按钮。
+这条走的是和 web-ui 完全同一个 service、同一套产物目录，适合单行复测。
+
+```bash
+# A5. 整表入口：POST /v1/run/plan（和 Plan 页那个 Run Plan 按钮同一个 service）
+curl -sS -X POST http://127.0.0.1:16888/v1/run/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"app_id":"android-settings","plan_id":"<A2 打印的 plan_id>","package":"com.android.settings"}'
+```
+
+字段见 `operation_routes.py:149` 与 `machine_requests.py:83`。它不是"把 N 次 run_case 拼起来"：
+服务端 `RunOperationService.execute_plan` 顺序给每行建一个 `run_case` **子操作**，在同一进程里执行（`running/operation_service.py:112-190`），
+父操作进度里带 `total_cases / completed_cases / current_case_id`（P15 之后 `phase` 才补齐）。
+**代价按行数乘**：真整表实测（12-18，5 行一发）每行 3,913–6,042 token、**约 45 s 一行**，5 行合计 22,191 token / 12 次请求 / 3 分 42 秒；
+`plan_execution.json` 顶层就带聚合 `token_usage`（`report.json` 不带）。
+请求体另有 `fail_fast`（默认 `false`，所以某一行判红仍会继续跑下一行；设 `true` 会在第一条 `verdict=failed` 后停下，
+`plan_execution_service.py:168`）。想中途止损只能取消父操作，而取消只在行与行之间被检查（`:131`）——当前那一行会跑完并烧掉它的 token。
 
 ### B. 命令行单行：同一套执行链的对照，跑法与 A 一致但不经 HTTP
 
@@ -174,17 +203,19 @@ app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由�
 # 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
 $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1/P5/P6/P7/P11/P12/P14 还在不在，25 项（0 failure，2026-12-17 实跑）
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P6/P7/P9/P10/P11/P12/P14/P15 还在不在，33 项（0 failure，2026-12-17 实跑）
 cd packages/agents/pointcheck-runner
 python -m unittest discover -s tests -t tests        # 74 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
-**2026-12-17 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 25 项 0 failure、`unittest` 74 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。
+**2026-12-17 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 33 项 0 failure、`unittest` 74 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。
 
 ### 读结果时的四条边界
 
-1. **一次只跑一行**，不要点整表 plan：judge 无条件跑，行数直接乘额度。
+1. **整表是主用法**（2026-12-17 明确），代价按行数乘：一行 ~3.9K–4.1K token、多断言行 ~6K，judge 无条件跑。
+   第一次跑整表要先用**能跑通的子集**——007/008 的"关于页"在模拟器上永不 idle、009 要往输入框打中文（AOSP-16 的 `input text` 不支持），
+   这几行现在只会稳定飘红并把预算烧在已知阻塞上，明细在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
 2. **落点是 WLAN 页的行不要走公网通道**——那一屏可见文字里有十几个周边 Wi-Fi 名。演示优先用显示/声音那几行。
 3. **结论以它的 judge 为准**，但**不是"我们的判定只是旁路"**：`decision_trace.jsonl` 的 `result_summary` 会进 judge 的 prompt（顶部那段），
    `pointcheck_local_report.json` 才只是对比用（trace 只有最后 20 行且按整行 JSON 解析）。
@@ -234,8 +265,13 @@ C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度�
 也看得到它直接复述我们的断言（"本地断言已确认 exists(亮度) 通过"）——**倾斜是真的，"judge 独立"这句作废**；
 截图进图集、证据进证据面板、`pointcheck_local_report.json` 落 run 目录根的产物形状；
 表里改一行措辞（006 的期望值）就让同一条 run 由红转绿，且不动代码；P11/P12 两个开关在真实非 passed 行上确实没追子操作。
+**2026-12-18 又在这一台机器上把整表入口跑通了**：`POST /v1/run/plan` 一发 5 行（003/004/005/006/010）→ `op_20261218051341_5ae2fdda` `succeeded`，
+3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒（约 45 s 一行）**；五条子操作各自重建设备会话、各自落 5 张 `screenshots/raw`、
+children 全为 0（P11/P12 在 plan 子 case 路径上同样封住）；010 那行这次跑在 `_fold` 修复之后，`local_reason` 写的是"模型判定 实际 仅提供文字列表……"而不是自相矛盾的"本地断言全部通过"。
+003 判 `inconclusive` 是**表自己的语义不一致**：点检项写"能看到设备名"、预期结果只断言页面上有"蓝牙"两字，judge 直接指出两者不是一回事——按"对不上先改那一行"处理，改表不动代码。
 
-未验证：真实多行连续跑的稳定性（`order_for_reuse` 接屏在真机上还没验过）；整表耗时；
+未验证：`order_for_reuse` 那条接屏优化在真机上仍未验过（**而且它在整表跑法里不生效**——plan 的每条子操作各自起一台设备会话，
+`running/operation_service.py:112-190` 建子操作时 `requires_device=False`、`services/running/runtime_host.py:121-132` 在每条子操作里重新 open，12-18 那发也确实是每行都从复位开始）；
 换 App / 换 ROM 后文字定位是否照样够用；可逆写行的还原语义（分类定过，代码没有）；
 需要打字的行（009 已实测死在 AOSP-16 的 `input text`，等 uiautomator2 输入通道）；
-budget=2 下复杂行是否真能靠补读屏翻案；**`_fold` 那句 reason 修好后在真机上还没重跑过一条模型计分行**（010 那发跑在修复之前，当时 sidecar 里仍是 `UNCERTAIN` + "本地断言全部通过"，只有离线用例覆盖新分支）。
+budget=2 下复杂行是否真能靠补读屏翻案。

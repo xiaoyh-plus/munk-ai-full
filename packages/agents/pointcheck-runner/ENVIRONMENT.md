@@ -63,7 +63,7 @@ bash scripts/setup.sh
 | 东西 | 在新机器上的来源 |
 |---|---|
 | 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、74 条离线回归） | 在仓里，clone 就有 |
-| 上游 P1–P14 补丁 + U1–U9 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据） | 在仓里 |
+| 上游 P1–P15 补丁 + U1–U10 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据） | 在仓里 |
 | `apps/web-ui` 前端源码与 `package-lock.json` | 在仓里 |
 | Python 虚拟环境 `.venv` | **不在**——跑 `setup.ps1`（先 `-DryRun`）重建 |
 | `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; npm run build` |
