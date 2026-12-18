@@ -414,7 +414,7 @@ A960 的抓取通道当天从"全废"变成"通"：`exec-out screencap -p` 和 `
 唯一还失败的是 `android.settings.DEVICE_INFO_SETTINGS`（关于页），plain / `--windows` / `--compressed` 三种写法都返回 `ERROR: could not get idle state.`，失败签名和 M9200 完全一致：`dumpsys activity top` 里有两个 `android.widget.ProgressBar{... V.ED.V... ......ID 0,0-0,0}`（可见、零尺寸、无限动画）。`uiautomator` 命令没有跳过 idle 的参数（未知参数被当路径静默忽略），动画缩放归零在 M9200 上已实测无效。单次失败 dump 实测 12.1 s，我们的两轮 × 两变体 + 0.6 s 释放 ≈ **每帧多约 50 s**。
 
 - 后果：只有 007/008 这两行（都指向关于页）在 PAX 机上跑不了，其余八行的观测+注入通道在 A960 上是齐的。
-- ⚠️ 点这两行仍然危险：verdict≠passed 会追 `knowledge_post_action`（U8），**那一发照旧烧约 18k**。
+- ⚠️ 点这两行在 12-09 当时还会连带烧一发 `knowledge_post_action`（U8，约 18k）；**P11/P12 入库后这两个子操作默认已封**，现在点下去只烧这一行自己的 planner + judge（~4K–6K），代价是它一定判红。
 - **决策（2026-12-09，用户定的）：不修，选"换设备/跳过这两行"。** 理由：① 影响面只有 2/10 行；② 非 PAX 的 Redmi 同一页能 dump，说明这是 PAX 固件的层级特征，不是通用缺陷；③ uiautomator2 兜底要往设备 push `/data/local/tmp/u2.jar` 并用 `app_process` 起常驻 server（本机装的 v3.5.0：`core.py:70`、`core.py:240`），输入文字那条路还要装 `app-uiautomator.apk`（`_input.py:71`），而那个 server 独占全局唯一的 UiAutomation 槽位、会把我们的 adb dump 直接 SIGKILL（`backend.py:145` 的 `_free_ui_automation()` 就是为它存在的）。用户原话："u2 不是不能上，但不是现在。"
 - 另一条独立的坑：007 的期望值"型号"在 A960 的中文关于页上根本不出现（页面写的是"设备名称 A960"，"型号"可能在"设备详细信息"更下面，需滚动）。这属表迁就 ROM 措辞那一类，改期望值 0 token，不用等任何修复。
 - 附带观察：关于页**首帧是空白的**（`am start` 后立刻截图只拿到水印），等内容渲染完再截才有全图。我们 `frame()` 的截图发生在 dump 尝试之后约 12 s，实测拿到的是有内容的图，所以像素兜底不会踩这个坑。
