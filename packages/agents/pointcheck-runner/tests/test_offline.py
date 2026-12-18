@@ -7,10 +7,13 @@
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +28,8 @@ from pointcheck import check as check_mod  # noqa: E402
 from pointcheck import plan as plan_mod  # noqa: E402
 from pointcheck import runner as runner_mod  # noqa: E402
 from pointcheck import table as table_mod  # noqa: E402
+from pointcheck import table_plan as table_plan_mod  # noqa: E402
+from pointcheck import xlsx as xlsx_mod  # noqa: E402
 from pointcheck.backend import DeviceError, FakeBackend  # noqa: E402
 from pointcheck.munk_backend import open_backend  # noqa: E402
 from pointcheck.model import (BLOCKED_ENVIRONMENT, ERROR_AUTOMATION, FAIL_PRODUCT, HUMAN, LOCAL, MODEL, PASS,  # noqa: E402
@@ -458,6 +463,341 @@ class TableTests(unittest.TestCase):
         path.write_text("编号,点检项,预期结果\n001,推送,“推送通知”开关关闭\n", encoding="utf-8")
         after = table_mod.load_requests(path)[0][0].origin_fingerprint
         self.assertNotEqual(before, after)
+
+
+class TablePlanTests(unittest.TestCase):
+    """表 → raw_plan：页面导入和命令行推表必须产同一个结构（`pointcheck.table_plan`）。"""
+
+    def test_text_parsing_matches_file_loading(self):
+        path = FIXTURES / "device_settings_table.csv"
+        by_text, warn_text = table_mod.parse_requests(path.read_text(encoding="utf-8-sig"))
+        by_file, warn_file = table_mod.load_requests(path)
+        self.assertEqual([item.request_id for item in by_text], [item.request_id for item in by_file])
+        self.assertEqual(warn_text, warn_file)
+
+    def test_quoted_newline_survives_text_parsing(self):
+        """按文本读表是页面导入的入口，带换行的引号单元格不能被拆成两行。"""
+        requests, warnings = table_mod.parse_requests('编号,点检项,预期结果\n001,"扫码\n入口",显示“扫一扫”\n')
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].title, "扫码\n入口")
+
+    def test_gbk_table_decodes(self):
+        raw = "编号,点检项,预期结果\n001,亮度,页面显示“亮度”\n".encode("gbk")
+        requests, warnings = table_mod.requests_from_bytes(raw)
+        self.assertEqual(warnings, [])
+        self.assertEqual(requests[0].title, "亮度")
+
+    def test_other_encoding_raises_instead_of_reading_mojibake(self):
+        with self.assertRaises(UnicodeDecodeError):
+            table_mod.decode_table("编号,点检项\n001,亮度\n".encode("utf-16"))
+
+    def test_sidecar_and_entry_reach_source_metadata(self):
+        requests, warnings = table_mod.parse_requests(
+            "编号,模块,目标页,入口,点检项,操作步骤,预期结果,断言类型,断言目标,期望值,提示\n"
+            "010,显示,显示,android.settings.DISPLAY_SETTINGS,能调亮度,,页面显示“亮度”,exists,亮度,,入口直达\n")
+        self.assertEqual(warnings, [])
+        case = table_plan_mod.to_case(requests[0])
+        self.assertEqual(case["source_metadata"]["entry"], "android.settings.DISPLAY_SETTINGS")
+        self.assertEqual(case["source_metadata"]["assert_type"], "exists")
+        self.assertEqual(case["source_metadata"]["assert_target"], "亮度")
+        self.assertEqual(case["preconditions"], ["显示", "入口直达"])
+        self.assertEqual(case["expected"], ["页面显示“亮度”"])
+
+    def test_raw_plan_carries_what_the_importer_requires(self):
+        requests, _ = table_mod.load_requests(FIXTURES / "device_settings_table.csv")
+        plan = table_plan_mod.raw_plan_from(requests, plan_id="settings")
+        self.assertEqual(plan["source"], table_plan_mod.PLAN_SOURCE)
+        self.assertEqual(len(plan["cases"]), len(requests))
+        for case in plan["cases"]:
+            for field in ("case_id", "title", "intent", "runner_goal"):
+                self.assertTrue(str(case.get(field, "")).strip(), f"{field} 为空会被 importer 打回")
+            self.assertEqual(case["start_state"], {"mode": "reset"})
+            self.assertTrue(all(isinstance(value, str) for value in case["source_metadata"].values()),
+                            "上游 source_metadata 是 dict[str, str]，塞 int 会在 importer 里炸")
+
+
+def xml_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def column_name(index: int) -> str:
+    name = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def xlsx_package(sheet_inner: str, shared_inner: str = "") -> bytes:
+    """手写一个合法的最小 xlsx：只带一个工作表，够测读取路径，也不引第三方依赖。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '</Types>')
+        archive.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            '</Relationships>')
+        archive.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="点检表" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '</Relationships>')
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetData>{sheet_inner}</sheetData></worksheet>')
+        if shared_inner:
+            archive.writestr(
+                "xl/sharedStrings.xml",
+                '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                f'count="1" uniqueCount="1">{shared_inner}</sst>')
+    return buf.getvalue()
+
+
+def xlsx_bytes(rows: list[list[str]]) -> bytes:
+    """文本表 → xlsx 字节，走 sharedStrings（Excel 存中文表就是这样）。"""
+    shared: list[str] = []
+    body: list[str] = []
+    for row_no, row in enumerate(rows, start=1):
+        cells = []
+        for column, value in enumerate(row):
+            if not value:
+                continue
+            if value not in shared:
+                shared.append(value)
+            cells.append(f'<c r="{column_name(column)}{row_no}" t="s"><v>{shared.index(value)}</v></c>')
+        body.append(f'<row r="{row_no}">{"".join(cells)}</row>')
+    shared_inner = "".join(f'<si><t xml:space="preserve">{xml_escape(value)}</t></si>' for value in shared)
+    return xlsx_package("".join(body), shared_inner)
+
+
+class XlsxTests(unittest.TestCase):
+    """零依赖 xlsx 读取：要覆盖的是 Excel 真会交出来的那几种单元格。"""
+
+    def test_shared_strings_round_trip(self):
+        raw = xlsx_bytes([["编号", "点检项"], ["001", "能看到WLAN"]])
+        self.assertTrue(xlsx_mod.looks_like_xlsx(raw))
+        self.assertEqual(xlsx_mod.sheet_rows(raw), [["编号", "点检项"], ["001", "能看到WLAN"]])
+
+    def test_rich_text_runs_are_concatenated(self):
+        """单元格里有半截加粗 → <si> 被拆成多个 <r><t>，只取第一个会把文案读断。"""
+        sheet = '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'
+        shared = '<si><r><rPr><b/></rPr><t>页面</t></r><r><t>显示“WLAN”</t></r></si>'
+        self.assertEqual(xlsx_mod.sheet_rows(xlsx_package(sheet, shared)), [["页面显示“WLAN”"]])
+
+    def test_inline_and_plain_cells(self):
+        sheet = ('<row r="1"><c r="A1" t="inlineStr"><is><t>直接写的</t></is></c>'
+                 '<c r="B1"><v>1.0</v></c>'
+                 '<c r="C1" t="b"><v>1</v></c>'
+                 '<c r="D1" t="str"><v>=A1 的结果</v></c></row>')
+        self.assertEqual(xlsx_mod.sheet_rows(xlsx_package(sheet)),
+                         [["直接写的", "1", "TRUE", "=A1 的结果"]])
+
+    def test_sparse_columns_keep_their_positions(self):
+        """Excel 只存有内容的格子：C 列必须还落在下标 2，不然整表列映射会错位。"""
+        sheet = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="D1" t="s"><v>0</v></c></row>'
+        self.assertEqual(xlsx_mod.sheet_rows(xlsx_package(sheet, '<si><t>值</t></si>')), [["值", "", "", "值"]])
+
+    def test_not_a_zip_is_readable_error(self):
+        with self.assertRaises(xlsx_mod.XlsxError):
+            xlsx_mod.sheet_rows(b"PK\x03\x04 followed by nothing zip-like")
+
+    def test_dtd_is_refused(self):
+        """标准库解析器会展开内部实体，所以带 DTD 的 part 直接拒，不指望解析器兜。"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("xl/workbook.xml",
+                             '<?xml version="1.0"?><!DOCTYPE w [<!ENTITY x "y">]>'
+                             '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>')
+        with self.assertRaises(xlsx_mod.XlsxError):
+            xlsx_mod.sheet_rows(buf.getvalue())
+
+    def test_table_reads_xlsx_bytes_like_the_same_csv(self):
+        rows = [["编号", "模块", "点检项", "预期结果", "断言类型", "断言目标"],
+                ["001", "WLAN", "能看到WLAN", "页面显示“WLAN”", "exists", "WLAN"]]
+        text = "\n".join(",".join(row) for row in rows) + "\n"
+        from_csv, warn_csv = table_mod.requests_from_bytes(text.encode("utf-8"))
+        from_xlsx, warn_xlsx = table_mod.requests_from_bytes(xlsx_bytes(rows))
+        self.assertEqual(warn_xlsx, warn_csv)
+        self.assertEqual([(item.request_id, item.title, item.expected_text, item.sidecar.target)
+                          for item in from_xlsx],
+                         [(item.request_id, item.title, item.expected_text, item.sidecar.target)
+                          for item in from_csv])
+
+    def test_renamed_xls_is_not_mistaken_for_a_table(self):
+        """.xls 是另一套二进制，读不了就得说清楚，不能糊成一表空行。"""
+        with self.assertRaises((UnicodeDecodeError, xlsx_mod.XlsxError)):
+            table_mod.requests_from_bytes(b"\xd0\xcf\x11\xe0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+
+    def test_a_third_party_produced_xlsx_reads_like_the_same_table(self):
+        """`fixtures/pointcheck_real.xlsx` 是 openpyxl 产的，不是本包的 writer：
+        合并大标题压在第一行、表头在第 2 行、单元格内有换行、后面还挂一个不该读的 sheet。"""
+        requests, warnings = table_mod.requests_from_bytes((FIXTURES / "pointcheck_real.xlsx").read_bytes())
+        self.assertEqual(len(requests), 10)
+        self.assertTrue(any("表头在第 2 行" in item for item in warnings), warnings)
+        self.assertIn("\n", requests[1].expected_text, "单元格内换行不能被读成两行")
+        self.assertIsNone(requests[-1].sidecar)
+        self.assertTrue(all("垃圾行" not in item.title for item in requests), "第二个 sheet 不能混进来")
+
+    def test_leading_zero_case_id_becomes_a_number(self):
+        """Excel 把"001"存成数字 1 时只能拿回"1"——零依赖读法的边界，钉住而不是假装没有。"""
+        requests, _ = table_mod.requests_from_bytes((FIXTURES / "pointcheck_real.xlsx").read_bytes())
+        self.assertEqual(requests[0].request_id, "1")
+        self.assertEqual(requests[0].row_no, 3)  # 大标题占了第 1 行，表头在第 2 行
+
+
+class TableGuardsTests(unittest.TestCase):
+    """格式不对的表要拒在门口：静默导出一串"第 N 行"比报错难查得多。"""
+
+    def test_header_below_a_title_row(self):
+        requests, warnings = table_mod.parse_requests(
+            "XX 产品点检表,,,,\n,,,,\n编号,模块,点检项,预期结果\n001,WLAN,能看到WLAN,页面显示“WLAN”\n")
+        self.assertEqual([item.request_id for item in requests], ["001"])
+        self.assertEqual(requests[0].title, "能看到WLAN")
+        self.assertTrue(any("表头在第 3 行" in item for item in warnings), warnings)
+
+    def test_unrecognisable_header_raises(self):
+        with self.assertRaises(table_mod.TableFormatError):
+            table_mod.parse_requests("用例,检查内容,结果\n001,能看到WLAN,有WLAN\n")
+
+    def test_footer_note_row_is_dropped_with_warning(self):
+        requests, warnings = table_mod.parse_requests(
+            "编号,模块,点检项,预期结果\n001,WLAN,能看到WLAN,页面显示“WLAN”\n\n备注,备注：本表由测试组提供,,\n")
+        self.assertEqual([item.request_id for item in requests], ["001"])
+        self.assertTrue(any("第 4 行" in item and "未导入" in item for item in warnings), warnings)
+
+    def test_blank_rows_are_dropped_without_shifting_row_numbers(self):
+        requests, warnings = table_mod.parse_requests(
+            "编号,点检项,预期结果\n001,亮度,页面显示“亮度”\n002,音量,页面显示“声音”\n")
+        self.assertEqual([item.row_no for item in requests], [2, 3])
+        self.assertEqual(warnings, [])
+        spaced, warn_spaced = table_mod.parse_rows([[], ["编号", "点检项", "预期结果"], [], [],
+                                                    ["001", "亮度", "页面显示“亮度”"], []])
+        self.assertEqual([item.row_no for item in spaced], [5])
+        self.assertEqual([item for item in warn_spaced if "未导入" in item], [], "空行不该被当成一行废数据报出来")
+        self.assertTrue(any("表头在第 2 行" in item for item in warn_spaced), warn_spaced)
+
+    def test_duplicate_case_id_warns_before_upstream_renames_it(self):
+        _, warnings = table_mod.parse_requests(
+            "编号,点检项,预期结果\n001,亮度,页面显示“亮度”\n001,音量,页面显示“声音”\n")
+        self.assertTrue(any("重复" in item and "case-" in item for item in warnings), warnings)
+
+    def test_long_table_prices_itself_out(self):
+        text = "编号,点检项,预期结果\n" + "".join(
+            f"{index:03d},点检项{index},显示{index}\n" for index in range(1, 52))
+        requests, warnings = table_mod.parse_requests(text)
+        self.assertEqual(len(requests), 51)
+        self.assertTrue(any("51 行" in item for item in warnings), warnings)
+
+
+class TableImportApiTests(unittest.TestCase):
+    """页面「导入」吃 CSV 的那条路由：读得出来交给上游 importer，读不出来要说人话。"""
+
+    def setUp(self):
+        sys.path.insert(0, str(PKG / "scripts"))
+        try:
+            import _bootstrap
+            _bootstrap.bootstrap_repo_paths()
+            from fastapi import FastAPI
+            from fastapi.testclient import TestClient
+            from pointcheck.table_import_api import build_table_import_router
+        except Exception:  # noqa: BLE001 - 没挂上 Munk 的 sys.path 就跳过，不拖累离线套件
+            self.skipTest("这条路由需要 Munk 仓库在 sys.path 上（含 fastapi）")
+        self.calls = []
+        service = SimpleNamespace(import_plan=lambda **kwargs: self._import_plan(kwargs))
+        self.client = TestClient(FastAPI())
+        self.client.app.include_router(build_table_import_router(import_service=service))
+
+    def _import_plan(self, kwargs):
+        self.calls.append(kwargs)
+        plan = SimpleNamespace(app_id=kwargs["app_id"], plan_id="plan_fake", name=kwargs["name"],
+                               source="plan_import", version="1",
+                               cases=[{} for _ in kwargs["raw_plan"]["cases"]])
+        return SimpleNamespace(plan=plan, plan_path="/tmp/plan_fake.json")
+
+    def _post(self, table, **kwargs):
+        raw = table if isinstance(table, bytes) else table.encode("utf-8")
+        body = {"app_id": "android-settings", "table_b64": base64.b64encode(raw).decode()}
+        body.update(kwargs)
+        return self.client.post("/v1/pointcheck/plans:import-table", json=body)
+
+    def _raise_missing_app(self, kwargs):
+        raise FileNotFoundError("app 'android-settings' not found")
+
+    def test_table_lands_on_the_importer_and_reports_warnings(self):
+        text = "编号,点检项,入口\n001,亮度,android.settings.DISPLAY_SETTINGS\n"
+        # 浏览器里 FileReader.readAsDataURL 交出来的就是带前缀的这一串，路由得认
+        response = self._post(text, name="settings 点检", file_name="settings.csv",
+                              table_b64="data:text/csv;base64,"
+                                        + base64.b64encode(text.encode("utf-8")).decode())
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["plan_id"], "plan_fake")
+        self.assertEqual(data["case_count"], 1)
+        self.assertTrue(any("预期结果" in item for item in data["warnings"]), "表里警告要回给页面")
+        sent = self.calls[0]
+        self.assertEqual(sent["file_name"], "settings.csv")
+        self.assertEqual(sent["raw_plan"]["source"], table_plan_mod.PLAN_SOURCE)
+        self.assertEqual(sent["raw_plan"]["cases"][0]["case_id"], "001")
+
+    def test_undecodable_table_is_a_readable_422(self):
+        response = self._post("编号,点检项\n001,亮度\n".encode("utf-16"))
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"]["code"], "table_encoding_unsupported")
+        self.assertEqual(self.calls, [])
+
+    def test_xlsx_from_the_page_imports_like_the_same_csv(self):
+        raw = xlsx_bytes([["编号", "点检项", "预期结果"], ["001", "亮度", "页面显示“亮度”"]])
+        response = self._post(raw, file_name="settings.xlsx")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"]["case_count"], 1)
+        self.assertEqual(self.calls[0]["file_name"], "settings.xlsx")
+        self.assertEqual(self.calls[0]["raw_plan"]["cases"][0]["title"], "亮度")
+
+    def test_headerless_table_is_a_readable_422(self):
+        """认不出表头就导出一串"第 N 行"，所以这条路必须是拒绝而不是警告。"""
+        response = self._post("用例,检查内容,结果\n001,能看到WLAN,有WLAN\n")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"]["code"], "table_header_not_found")
+        self.assertIn("点检项", response.json()["error"]["message"])
+        self.assertEqual(self.calls, [])
+
+    def test_empty_table_is_a_readable_422(self):
+        response = self._post("")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"]["code"], "table_not_readable")
+
+    def test_missing_app_stays_a_404_like_json_import(self):
+        self._import_plan = self._raise_missing_app
+        response = self._post("编号,点检项,预期结果\n001,亮度,显示“亮度”\n")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"]["code"], "app_not_found")
+
+    def test_generated_cases_pass_upstream_normalisation(self):
+        """过一遍 importer 自己的白名单归一化：能过就说明表导进来和 JSON 导进来是同一形状。"""
+        from munk.planning.import_service import PlanImportService
+
+        self._post("编号,模块,目标页,点检项,操作步骤,预期结果\n"
+                   "001,显示,显示,能调亮度,入口直达,页面显示“亮度”\n")
+        normalized = PlanImportService()._normalize_cases(self.calls[0]["raw_plan"]["cases"])  # noqa: SLF001
+        self.assertEqual(normalized[0].case_id, "001")
+        self.assertEqual(normalized[0].start_state.mode, "reset")
+        self.assertEqual(normalized[0].source_metadata["page"], "显示")
 
 
 class DemoRegressionTests(unittest.TestCase):

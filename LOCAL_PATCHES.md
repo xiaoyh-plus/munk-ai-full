@@ -253,6 +253,34 @@ git format-patch v0.34.1 -o patches/
   ```
 - 换基线时的判定方法：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；若上游自己给了界面配置化的导航（设置页或 profile 文件），本条作废并改用那个开关。
 
+### P17 页面里的「导入」吃点检表（CSV / xlsx，路由在我们包里，上游只动前端）
+
+- 状态：**已改并在浏览器实测**。CSV：`http://127.0.0.1:16888/tests` 选 `packages/agents/pointcheck-runner/tables/settings.csv` 那 10 行真表 → `plan_20261218073029_a3a7e51c`。xlsx：同页选一份由 openpyxl 独立产出的真 OOXML（合并大标题压在第 1 行 + 表头在第 2 行 + 单元格内换行 + 后面挂一个"说明" sheet）→ `plan_20261218080645_3eb0c346`，10 条 case，警告"表头在第 2 行，之前 1 行按标题跳过"原样回显在弹窗里。两次落库文件的 `source_metadata` 都带 `page/entry/row_no/fingerprint/assert_*`，010 那种主观行只有前三项。
+- 动机：交付用法是「一张表跑完看报告」，而"表 → plan"这一步原来只有命令行（`scripts/import_table_to_plan.py`），换一台机器就要教一次。用户要求页面里能直接选表，并且明确"不拖拽也可以，读取文件就行，不要那么死板"；随后又指出实际场景里 Excel 比 CSV 常见，要求支持 xlsx 读取。
+- 位置与内容：
+  - **我们包里的（不算上游改动）**：`src/pointcheck/table.py` 把读表拆成 `csv_rows` / `requests_from_bytes`（:85，按 zip 头认 xlsx，不看扩展名）/ `parse_rows`（:120），`load_requests` 退化成"读文件再交给字节入口"；新增 `src/pointcheck/xlsx.py`（零依赖：zip + ElementTree，覆盖 sharedStrings / 富文本 run / inlineStr / 稀疏列引用 / 布尔 / 数字，带 part 数量与解压尺寸上限，看到 DTD 或实体声明直接拒）；新增 `src/pointcheck/table_plan.py`（`to_case` :17 + `raw_plan_from` :42，从脚本里提出来，CLI 与页面共用一份，免得两份 `to_case` 漂移）；新增 `src/pointcheck/table_import_api.py` = `POST /v1/pointcheck/plans:import-table`（:64）；`scripts/serve_munk_api.py:154` 的 `mount_table_import()` 用 `include_router` 挂上，开关 `MUNK_POINTCHECK_TABLE_API=0`。**落库走上游 `PlanImportService.import_plan`，不新写第二套校验和存储**。
+  - **格式不对的兜底（都在 `parse_rows` 里，12-18 用 12 种畸形表打真路由逐条验过）**：
+    - 表头不再写死第一行：`locate_header`（:109）在前 10 行里找第一个含「点检项」或「预期结果」的行，找到就把上面的行按标题跳过并警告；找不到抛 `TableFormatError` → 422 `table_header_not_found`。改这条是因为原来"表头上面压一行大标题"（Excel 最常见）会静默导出一个每条 case 都叫「第 2 行」的空壳 plan。
+    - 一行连点检项和预期结果都没有 → 丢弃 + 警告（原来是补一个「第 N 行」标题照样入库，尾部"备注：本表由测试组提供"会变成一条真会跑的 case）。
+    - 有点检项列但该行没填 → 警告"报告里这一条只能叫「第 N 行」，判官看到的也是它"。
+    - 编号重复 → 警告点名（上游 `import_service.py:101-108` 会把后者静默改名成 `case-<uuid>`，报告和表就对不上）。
+    - ≥50 行 → 警告报单价（12-18 实测 judge 单行 ~4k token / ~23s，@tool_budget=0），只报价不拦人。
+    - 行号按表里的真实位置数（空行不再压缩掉），否则警告里的"第 7 行"人找不到。
+  - **上游前端（本条真正的上游改动，4 个文件改 + 1 个文件新增）**：
+    - `apps/web-ui/src/features/tests/components/ImportPlanDialog.vue`：`accept` 加 `.csv` 与 `.xlsx`（:267，原来只有 `.json`，浏览器层面就选不到表）；`handleFileChange` 按扩展名分流（:89 的 `TABLE_FILE_RE`）——表走 `FileReader.readAsDataURL` 拿 base64，**不在前端 `JSON.parse`、不校验 `cases[]`**（那套校验读的是 importer 的字段，表里根本没有）；`handleSubmit` 同样分流（:173 走新增的 `submitTable` :193）；有警告时留在弹窗里让人读完再跳（:68 `submitLabel` 把主按钮改成「查看计划」，`handleSubmit` 见到 `importedPlan` 只跳转不再提交，所以点第二下不会导出第二个 plan）。JSON 分支的校验与提交体一行未改。
+    - `apps/web-ui/src/shared/api/tests.ts:89` 新增 `importPointcheckTable`，走原生 `fetch`——这条路由不在 `apps/web-ui/openapi/local-api.json` 那份快照里，生成的 client 类型没有这个 path；手改快照会让 `npm run check:local-api-types` 和真实 schema 脱钩，不如把这一处显式写成 fetch 并留注释。
+    - `apps/web-ui/src/features/tests/queries/useTableImportMutation.ts`（新增，失效键与 `usePlanImportMutation` 相同）。
+    - `src/shared/i18n/locales/zh-CN.ts` / `en-US.ts`：加 `tests.import.tableWarningTitle`、`tests.import.actions.openPlan` 两个键，改 `dialog.description` 与 `fields.file` 两句文案（含 .xlsx）。
+- 影响面（要如实说明的）：
+  - 并列入口，不改语义：`/v1/plans:import`、录屏、AI 建 plan 一个字节没动；不带 `VITE_MUNK_UI_ENTRIES` 重建也照样有这条表分支（P16/P17 是两件事）。
+  - 读不出来要说人话，不静默：编码不认识（含改名的 .xls）→ 422 `table_encoding_unsupported`；认不出表头 → 422 `table_header_not_found`；空表、行行都没判定、超大（>4 MB）、坏 zip → 422 `table_not_readable` / `table_empty`；App 不存在 → 404 `app_not_found`（与 JSON 导入同码）；缺列、入口不合法、断言类型不认识、编号重复、说明行 → **200 + `warnings[]`** 回给页面，plan 照建。
+  - 落库是原子的（上游 `import_plan` 先全量校验再 `save`，`import_service.py:52-62`），所以不会出现"导了一半"；plan_id 每次重新生成，不会覆盖旧 plan。
+  - xlsx 的已知边界：日期与数字样式不还原（Excel 把 `001` 存成数字就只能拿回 `1`，已用 fixture 钉成回归），`.xls`（97-2003 二进制）不支持，只读 workbook 里的第一个 sheet。
+  - 本轮明确不做：页面里建 App（`POST /v1/apps` 仍撞 U5 的 embedding 422，建 App 还是 `--create-app` 那条磁盘路径）、表里的"核心/步数上限"列（等 U10/#26 定了一起做）。
+  - 换机器/新基线要记得：这条路由靠 `serve_munk_api.py` 挂载，**用官方入口起服务就没有它**，重启 serve 才会加载。
+- 验证（本机，**0 模型调用**）：`tests/test_offline.py` 103 条全绿（本条累计新增 29 条：文本读表 = 文件读表、引号内换行不拆成两行、GBK 表能读、UTF-16 抛错而不是读成乱码、sidecar 与入口进 `source_metadata`、xlsx 单元格四类取值、稀疏列不串位、第二个 sheet 不混入、坏 zip 与带 DTD 的 part 被拒、四种畸形表兜底、路由 200/422/404 三态、造出来的 cases 能过上游 `_normalize_cases` 白名单）；`npm run type-check` 退出码 0；`npx vitest run` = 172 passed / **2 failed**（就是 P16 里那条已用 HEAD worktree 证实的基线红灯），新增 `ImportPlanDialogTable.spec.ts` 3 条钉住"表不在前端 parse"、"二进制不被损坏"、"警告不导致重复导入"；浏览器实测见上两条 plan。
+- 换基线时的判定方法：`grep -n "plans:import-table" apps/web-ui/src/features/tests/components/ImportPlanDialog.vue`；若上游自己支持表格导入，或 importer 把验收标准透传了（#26），本条相应作废或与之合并。
+
 ## 运行期依赖（不是源码改动，但换机器必须重建）
 
 实测跑通一条 android case 所需、且**不在 `uv.lock` 的 editable 安装里自动生效**的东西：
@@ -357,11 +385,11 @@ git format-patch v0.34.1 -o patches/
 ### U10 `/v1/plans:import` 把验收标准整条链路丢了 → 导入器产的 plan 报告永远缺覆盖率那一节
 
 - 现象（2026-12-17 读代码定位，没为它花钱跑）：整表跑完的 `report.json` 里 `acceptance_criteria=[]`、`acceptance_criteria_coverage=[]`，`metadata` 里没有 `uncovered_acceptance_criteria_indices`；`core_case_summary` 写 "No core cases were marked in this plan."。这两节正是"点检表跑完看报告"要看的东西。
-- 原因：`src/munk/planning/import_service.py:53-61` 建 `RequirementPlan` 时**只取 `name/app_id/source/version/cases/source_metadata`**，`raw_plan["acceptance_criteria"]` 读了都不读；`_normalize_cases`（`:73-94`）逐字段白名单重建 `TestCase`，`acceptance_criteria_indices` 与 `ai_guidance` 都不在其中——**就算导入器写了这两个键，接口也会静默丢掉**。而报告侧确实依赖它们：`reporting/service.py:46-61` 用 `plan.acceptance_criteria` + `case.acceptance_criteria_indices` 算覆盖，`planning/acceptance_criteria_mapping.py:125` 在列表为空时直接返回空覆盖。
+- 原因：`src/munk/planning/import_service.py:53-61` 建 `RequirementPlan` 时**只取 `name/app_id/source/version/cases/source_metadata`**，`raw_plan["acceptance_criteria"]` 读了都不读；`_normalize_cases`（`:65-96`）逐字段白名单重建 `TestCase`，`is_core_case`（`:82`）、`budget`（`:84`）、`ai_guidance`（`:86`）都在白名单里、**只有 `acceptance_criteria_indices`（`packages/shared/shared-api/src/munk/testing/models.py:116`）不在**——所以每 case 那一维是"写了也会被静默丢掉"，plan 那一维是"连读都不读"。而报告侧确实依赖它们：`reporting/service.py:46-61` 用 `plan.acceptance_criteria` + `case.acceptance_criteria_indices` 算覆盖，`planning/acceptance_criteria_mapping.py:125` 在列表为空时直接返回空覆盖。
 - 对照：plan-agent 那条路是全的（`plan-agent-runtime-local/service.py:218` 会把 `acceptance_criteria` 抄回 plan），所以这不是"上游没这个功能"，是**导入接口这条入口没接**。
 - 我们能用的、不改代码的那一半：`is_core_case` 有正规外部来源——`plan_execution_service.py:254` 每次跑 plan 前都会用 `CoreCaseRegistry.apply_to_cases()` 覆盖它，读的是 `<assets_root>/apps/<app_id>/core_cases.yaml`（`planning/storage.py:25-55`，形状 `cases: [{case_id: "004"}, …]`）。⚠️ 它是**以文件为准的双向覆盖**：文件里没列的行会被强制降级成非核心，所以要么把该算核心的行都写进去，要么别写。
 - **真数据已确认（2026-12-18 那发 5 行整表）**：`report.json` 实测 `acceptance_criteria=[]`、`acceptance_criteria_coverage=[]`、`metadata={}`（所以也没有 `uncovered_acceptance_criteria_indices`）、`core_case_summary="No core cases were marked in this plan."`、5 条 `case_reports` 的 `acceptance_criteria_texts` 全空。另外补一条读产物才知道的：`report.json` 里**没有 token 汇总**，聚合 `token_usage` 在 `plan_execution.json` 顶层（那发是 22,191 / 12 请求）。
-- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 P17；P16 已被 web-ui 入口收敛占号），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
+- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 P18；P16 被 web-ui 入口收敛占号、P17 被点检表导入占号），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
 
 ## 我们的代码在仓库里的位置（2026-12-07 迁入）
 

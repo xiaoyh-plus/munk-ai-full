@@ -49,7 +49,7 @@ curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application
    （`op_20261218051341_5ae2fdda`：5 行全执行，3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒**）。
    Run Case 由 P9 接口侧根治能点；单行入口 `POST /v1/run/case`（A4）仍然保留，用来定位单行问题。
 2. **读的三份，按顺序**：本节（三条路和全部命令）→ 同目录 `ENVIRONMENT.md` 的"换机器时的已知约束"和"换机器后能不能接着做"
-   → 仓库根 `LOCAL_PATCHES.md`（P1–P16 补丁、U1–U10 缺陷，每条带 file:line 证据）。
+   → 仓库根 `LOCAL_PATCHES.md`（P1–P17 补丁、U1–U10 缺陷，每条带 file:line 证据）。
    **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1`（macOS/Linux 用 `check_env.sh`）的自检结果为准。
 3. **不在仓里、必须问人的三样**：① 模型通道（实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
    以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的公钥
@@ -130,7 +130,7 @@ python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
 （P10：`useDeviceDiscoveryQuery` + 工具栏下方一条提示），其它页面的下拉框仍然不解释"为什么少了一个平台"。
 
 ```powershell
-# A2. 另开一个终端，把一张点检表推成它的 plan（表没有就先用模板）
+# A2. 另开一个终端，把一张点检表推成它的 plan（表没有就先用模板；`--csv` 也吃 `.xlsx`）
 python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
   --csv packages/agents/pointcheck-runner/tables/settings.csv `
   --app-id android-settings --package com.android.settings --create-app
@@ -139,6 +139,13 @@ python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py `
 打印里的 plan id 形如 `plan_20261206190221_5a683478`。**这条路的表、plan、run 产物都落在
 Munk 自己的 profile 根下（Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Support/MunkAI/`），不在仓库里**，
 仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。
+
+**App 已经建好之后不必再开终端**：页面 `测试` → 「创建测试计划」→「导入」，文件框直接选 `.xlsx` 或 `.csv`（P17，
+后端是 `POST /v1/pointcheck/plans:import-table`，由 `serve_munk_api.py` 挂载，**改了这条要重启 serve**）。
+xlsx 用零依赖自研读取（zip + ElementTree），**不装 openpyxl**；因此 Excel 把 `001` 存成数字时拿回来的是 `1`，日期样式不还原，
+只读第一个 sheet，`.xls`（97-2003 二进制）不支持。表缺列、入口不合法、断言类型不认识、编号重复、尾部说明行这些不会静默——
+弹窗会把 `warnings` 念完再让你进 plan；表头在前 10 行里都认不出来直接 422 `table_header_not_found`（这种表导进去一定是空壳 plan）；
+编码不是 UTF-8/GBK 直接 422 告诉你选 `.xlsx` 或另存为 CSV UTF-8。`--create-app` 只有命令行有（`POST /v1/apps` 撞 U5 的 embedding 422）。
 
 3. 浏览器开 `http://127.0.0.1:16888/`：先在设置页把模型通道填好（base_url / model / api_key，
    落 `~/Library/Application Support/MunkAI/config/config.yaml`，不进仓库）；然后选中这个 app 的 plan，点 **Run Plan** 整表跑。
@@ -271,6 +278,9 @@ C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度�
 children 全为 0（P11/P12 在 plan 子 case 路径上同样封住）；010 那行这次跑在 `_fold` 修复之后，`local_reason` 写的是"模型判定 实际 仅提供文字列表……"而不是自相矛盾的"本地断言全部通过"。
 003 判 `inconclusive` 是**表自己的语义不一致**：点检项写"能看到设备名"、预期结果只断言页面上有"蓝牙"两字，judge 直接指出两者不是一回事——按"对不上先改那一行"处理，改表不动代码。
 **同日 P16 的入口收敛在浏览器里实测过**（`VITE_MUNK_UI_ENTRIES=pointcheck` 重建 `dist`）：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩两项，设备页卡片的「录屏」按钮与「创建测试计划」下拉里的「新建」都收掉，而 `http://127.0.0.1:16888/recording` 直达仍能打开录制工作台——**藏入口，没删功能**。`npx vitest run`（不带 env）= 169 passed / 2 failed，那两条红灯在 HEAD 的独立 worktree 里同样失败，是基线既有问题。
+**同日 P17：页面里直接选一张表就出 plan**（`tables/settings.csv` 那 10 行 → `plan_20261218073029_a3a7e51c`，落库文件里 `source_metadata` 带着 `entry/assert_type/assert_target`，010 那种主观行只有 `page/row_no/fingerprint`；导入后自动跳 plan 详情页）。
+**同日补上 `.xlsx`（零依赖自研读取，没装 openpyxl）**：用 openpyxl 独立造一份真 OOXML（第 1 行合并大标题 + 第 2 行表头 + 单元格内换行 + 多余的「说明」sheet）从页面选进去 → `plan_20261218080645_3eb0c346`，10 条 case，弹窗原样回显"表头在第 2 行，之前 1 行按标题跳过"，读完警告才让跳转。
+畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件 **103 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
 
 未验证：`order_for_reuse` 那条接屏优化在真机上仍未验过（**而且它在整表跑法里不生效**——plan 的每条子操作各自起一台设备会话，
 `running/operation_service.py:112-190` 建子操作时 `requires_device=False`、`services/running/runtime_host.py:121-132` 在每条子操作里重新 open，12-18 那发也确实是每行都从复位开始）；
