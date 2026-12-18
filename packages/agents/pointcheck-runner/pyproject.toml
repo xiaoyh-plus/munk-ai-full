@@ -22,10 +22,11 @@ test = ["pytest>=8.0.0"]
 [project.entry-points."munk.runner.runtimes"]
 pointcheck = "pointcheck.munk_runtime:build_runner_runtime_factory"
 
-# P21：create_local_api_app() 扫这个组，把"点检表 → plan"那条路由挂上，
-# 所以起服务用官方 `munk serve` 也带着它，不再需要一个我们自己的 launcher。
+# P21：create_local_api_app() 扫这个组，把"点检表 → plan"和"配置生效自检"两条路由挂上，
+# 所以起服务用官方 `munk serve` 也带着它们，不再需要一个我们自己的 launcher。
 [project.entry-points."munk.local_api.routers"]
 pointcheck_table = "pointcheck.table_import_api:build_table_import_router"
+pointcheck_readiness = "pointcheck.readiness_api:build_readiness_router"
 
 [tool.uv.sources]
 munk-runner-agent-api = { path = "../runner-agent-api", editable = true }

@@ -1073,5 +1073,134 @@ class DeviceSerialTests(unittest.TestCase):
                          adb_path=str(OUT / "no-such-adb"))
 
 
+class ReadinessApiTests(unittest.TestCase):
+    """配置生效自检的判据：由服务进程现读，check_env 只念不问。
+
+    这几个 key 的"生效"分两种——三个每次运行现读、`recording_bridge.autostart` 只在起服务时读一次，
+    所以光看配置文件会假绿；这里钉的是"每种不对都必须被说出来"。
+    """
+
+    def setUp(self):
+        sys.path.insert(0, str(PKG / "scripts"))
+        try:
+            import _bootstrap
+            _bootstrap.bootstrap_repo_paths()
+            from fastapi import FastAPI
+            from fastapi.testclient import TestClient
+            from munk.config import MunkConfig
+            from munk_judge_local.service import _resolve_judge_tool_budget  # noqa: F401
+            from pointcheck.readiness_api import build_readiness_router, readiness_items, render_text
+        except Exception as exc:  # noqa: BLE001 - 没挂上 Munk 的 sys.path 就跳过，不拖累离线套件
+            self.skipTest(f"这条自检路由需要 Munk 仓库在 sys.path 上（含 fastapi 与判官包）：{exc}")
+        self.MunkConfig = MunkConfig
+        self.readiness_items = readiness_items
+        self.render_text = render_text
+        self.client = TestClient(FastAPI())
+        self.client.app.include_router(build_readiness_router(config_loader=lambda: self.resolved))
+
+    def _config(self, **overrides):
+        payload = {
+            "runner_runtime": {"runtime_name": "pointcheck"},
+            "post_run": {"knowledge_post_action": False, "optimize_case": False},
+            "recording_bridge": {"autostart": False},
+            "agents": {"judge": {"tool_budget": 0}},
+        }
+        for key, value in overrides.items():
+            if value is None:
+                payload.pop(key)
+            else:
+                payload[key] = value
+        return self.MunkConfig(**payload)
+
+    def _items(self, config, **kwargs):
+        probes = {"sidecar_listening": False, "runtimes": ["local", "pointcheck"]}
+        probes.update(kwargs)
+        return self.readiness_items(config, **probes)
+
+    def _by_key(self, items):
+        return {item.key: item for item in items}
+
+    def test_the_pointcheck_shape_reports_every_item_green(self):
+        items = self._items(self._config())
+        self.assertEqual([item.key for item in items], [
+            "runner_runtime.runtime_name",
+            "post_run.knowledge_post_action",
+            "post_run.optimize_case",
+            "agents.judge.tool_budget",
+            "recording_bridge.autostart",
+            "recording_bridge.sidecar_listening",
+            "entry_point.munk.runner.runtimes",
+        ], "check_env 的 grep 契约靠这份 key 名单")
+        self.assertTrue(all(item.ok for item in items), [(i.key, i.value) for i in items if not i.ok])
+
+    def test_upstream_defaults_fail_their_own_items(self):
+        """不写这几段 = 上游原行为（两条子操作都开、判官两轮、录屏自启），每一项都得单独报红。"""
+        items = self._by_key(self._items(self.MunkConfig()))
+        self.assertFalse(items["runner_runtime.runtime_name"].ok)
+        self.assertTrue(items["post_run.knowledge_post_action"].value)
+        self.assertTrue(items["post_run.optimize_case"].value)
+        self.assertEqual(items["agents.judge.tool_budget"].value, 2)
+        self.assertTrue(items["recording_bridge.autostart"].value)
+        self.assertTrue(items["recording_bridge.autostart"].read_at.startswith("起服务"))
+
+    def test_a_sidecar_left_on_the_port_is_called_out(self):
+        """自启关着却有人在 16900 上监听 = 改了没重启或有残留进程，这条是观察值而不是配置项。"""
+        items = self._by_key(self._items(self._config(), sidecar_listening=True))
+        self.assertFalse(items["recording_bridge.sidecar_listening"].ok)
+        self.assertTrue(items["recording_bridge.autostart"].ok, "配置项本身不受观察值影响")
+
+    def test_no_config_file_says_so_instead_of_seven_lies(self):
+        items = self._items(None)
+        self.assertEqual([item.key for item in items], ["config.yaml"])
+        self.assertFalse(items[0].ok)
+
+    def test_text_rendering_is_the_contract_the_self_check_greps(self):
+        good = self.render_text(self._data(self._config()))
+        self.assertNotIn("[FAIL]", good)
+        self.assertTrue(any(line.startswith("[PASS] runner_runtime.runtime_name") for line in good.splitlines()))
+
+        items = self._items(self.MunkConfig())
+        bad = self.render_text(self._data(self.MunkConfig()))
+        self.assertEqual([line for line in bad.splitlines() if line.startswith("[FAIL]")].__len__(),
+                         sum(1 for item in items if not item.ok), "红项的行数和判据一一对应，脚本数出来的才算数")
+        self.assertEqual(sorted(line.split("] ")[1].split(" =")[0] for line in bad.splitlines()
+                                if line.startswith("[FAIL]")),
+                         ["agents.judge.tool_budget", "post_run.knowledge_post_action",
+                          "post_run.optimize_case", "recording_bridge.autostart", "runner_runtime.runtime_name"])
+        self.assertTrue(any(line.startswith("       -> ") for line in bad.splitlines()), "红项要带得出手")
+
+    def _data(self, config):
+        from pointcheck.readiness_api import ReadinessData
+
+        items = self._items(config)
+        return ReadinessData(config_path="/tmp/config.yaml", config_source="profile",
+                             items=items, all_ok=all(item.ok for item in items))
+
+    def test_route_answers_json_and_text(self):
+        from types import SimpleNamespace
+
+        self.resolved = SimpleNamespace(path="/tmp/config.yaml", source="profile", config=self._config())
+        response = self.client.get("/v1/pointcheck/readiness")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["command"], "pointcheck_readiness")
+        self.assertEqual([item["key"] for item in body["data"]["items"]][0], "runner_runtime.runtime_name")
+        self.assertEqual(body["data"]["config_source"], "profile")
+
+        text = self.client.get("/v1/pointcheck/readiness?fmt=text")
+        self.assertEqual(text.status_code, 200)
+        self.assertTrue(text.headers["content-type"].startswith("text/plain"))
+        from pointcheck.readiness_api import TEXT_HEADER
+        self.assertTrue(text.text.startswith(TEXT_HEADER),
+                        "check_env 先认这行才认结论，换了它脚本会把兜底 HTML 读成绿")
+
+    def test_missing_config_still_answers_200(self):
+        """自检是来回答问题的，服务没道理因为读不到配置就回 500。"""
+        self.resolved = None
+        response = self.client.get("/v1/pointcheck/readiness")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["data"]["all_ok"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

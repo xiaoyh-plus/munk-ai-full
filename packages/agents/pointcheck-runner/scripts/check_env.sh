@@ -140,6 +140,34 @@ else
     fi
 fi
 
+# 5. 点检要的那几个 profile 配置：只问在跑的那个服务，脚本自己不再解析 config.yaml。
+# 那几个 key 里三个是每次运行现读、`recording_bridge.autostart` 是起服务时读一次，
+# 所以"文件里写了"和"这个进程里有"是两件事——这条答后者，判据在服务端（pointcheck/readiness_api.py）。
+api_base="${MUNK_API_BASE:-http://127.0.0.1:16888}"
+if command -v curl >/dev/null 2>&1; then
+    readiness="$(curl -fsS --max-time 3 "$api_base/v1/pointcheck/readiness?fmt=text" 2>/dev/null)"
+    if [ -z "$readiness" ]; then
+        show 可选 "配置生效" 1 "问不到 $api_base 上的服务（没起，或端口不是这个）" \
+            "起服务后再跑一次本脚本：.venv/bin/munk serve --port 16888（换端口就设 MUNK_API_BASE）"
+    elif ! printf '%s\n' "$readiness" | grep -q '^# 点检配置自检'; then
+        # 路由没挂上时 /v1/... 会被 UI 的 catch-all 兜成 200 HTML，光看"有没有 FAIL 行"会假绿
+        show 可选 "配置生效" 1 "$api_base 回的不是自检内容（路由没挂上就会被前端兜底吞成 HTML）" \
+            "重装本包再重启 serve：pip install -e packages/agents/pointcheck-runner --no-deps"
+    else
+        total="$(printf '%s\n' "$readiness" | grep -c '^\[')"
+        bad="$(printf '%s\n' "$readiness" | grep -c '^\[FAIL\]')"
+        if [ "$bad" = "0" ]; then
+            show 可选 "配置生效" 0 "$api_base 报的 $total 项全部生效"
+        else
+            show 可选 "配置生效" 1 "$api_base 有 $bad 项没生效（下面原样贴服务的回答）" \
+                "改完 profile 的 config.yaml：只有 recording_bridge.autostart 要重启 serve，其余每次运行现读"
+            printf '%s\n' "$readiness" | grep -v '^结论' | sed 's/^/       /'
+        fi
+    fi
+else
+    show 可选 "配置生效" 1 "本机没有 curl，问不到服务" "装 curl，或自己在浏览器里开 $api_base/v1/pointcheck/readiness?fmt=text"
+fi
+
 echo
 if [ "$failed" = "1" ]; then
     echo "结论：必需项未满足，先补齐再运行 scripts/setup.sh"

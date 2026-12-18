@@ -538,6 +538,10 @@ def check_plugin_router_mounting() -> None:
     check("P21 mount: POST /v1/pointcheck/plans:import-table is on the app",
           "/v1/pointcheck/plans:import-table" in paths,
           sorted(path for path in paths if "pointcheck" in path))
+    check("P21 entry point: the readiness route is declared by the installed package and mounted too",
+          "pointcheck_readiness" in declared and "pointcheck_readiness" in mounted
+          and "/v1/pointcheck/readiness" in paths,
+          f"declared={declared} mounted={mounted}")
 
     real_entry_points = metadata.entry_points
 
@@ -622,6 +626,59 @@ def check_plan_run_progress() -> None:
               all(key in stored for key in kwargs if key != "phase"), sorted(stored))
 
 
+def check_config_readiness_selfcheck() -> None:
+    """配置生效自检的判据只能长在服务端，两个 check_env 负责念。
+
+    换机器最容易漏的就是那四个 profile key（P18 选执行器、P19 两条子操作、P20 自启、judge 预算），
+    而"文件里写了"不等于"这个进程读到了"：`recording_bridge.autostart` 只在起服务时读一次。
+    所以判据走上游运行期用的同一批 resolver，脚本里再写一份 YAML 解析就是第二份真相。
+    """
+    from munk.config import MunkConfig
+    from pointcheck.readiness_api import TEXT_HEADER, ReadinessData, readiness_items, render_text
+
+    src = source("packages/agents/pointcheck-runner/src/pointcheck/readiness_api.py")
+    check("self-check: 判据复用了运行期那几个 resolver，没有自己解析配置文件",
+          all(name in src for name in ("resolve_runner_runtime_name", "resolve_post_run_child_config",
+                                       "resolve_recording_bridge_autostart", "_resolve_judge_tool_budget"))
+          and "import yaml" not in src)
+
+    probes = {"sidecar_listening": False, "runtimes": ["local", "pointcheck"]}
+    green = readiness_items(MunkConfig(
+        runner_runtime={"runtime_name": "pointcheck"},
+        post_run={"knowledge_post_action": False, "optimize_case": False},
+        recording_bridge={"autostart": False},
+        agents={"judge": {"tool_budget": 0}},
+    ), **probes)
+    check("self-check: 点检这套配置全绿",
+          all(item.ok for item in green), [(i.key, i.value) for i in green if not i.ok])
+
+    red = readiness_items(MunkConfig(), **probes)   # 一个字都不写 = 上游默认
+    check("self-check: 上游默认那几项各自报红，而不是被平均成一个结论",
+          [item.key for item in red if not item.ok] == [
+              "runner_runtime.runtime_name", "post_run.knowledge_post_action",
+              "post_run.optimize_case", "agents.judge.tool_budget", "recording_bridge.autostart"],
+          [(i.key, i.value) for i in red])
+
+    # 只读不到配置这一种情况：与其列七条全红，不如说清"没解析到文件"
+    check("self-check: 读不到配置文件时只报一条原因",
+          [i.key for i in readiness_items(None, **probes)] == ["config.yaml"])
+
+    green_text = render_text(ReadinessData(items=green, all_ok=True))
+    red_text = render_text(ReadinessData(items=red, all_ok=False))
+    check("self-check: 文本渲染出的标记就是脚本要 grep 的那两个",
+          green_text.count("[PASS] ") == len(green) and "[FAIL]" not in green_text
+          and red_text.count("[FAIL] ") == sum(1 for item in red if not item.ok))
+
+    # 脚本只 grep 抬头的头一段（改动这里会连带让它们报红，这正是想要的耦合）
+    marker = TEXT_HEADER.split("（")[0]
+    for script in ("packages/agents/pointcheck-runner/scripts/check_env.sh",
+                   "packages/agents/pointcheck-runner/scripts/check_env.ps1"):
+        body = source(script)
+        check(f"self-check: {Path(script).name} 只问服务，不自己判定，且不认兜底 HTML",
+              "/v1/pointcheck/readiness" in body and "yaml.safe_load" not in body and marker in body,
+              f"守卫串={marker}")
+
+
 def check_no_launcher_left() -> None:
     """launcher 删干净了才算"起服务只剩官方入口"：任何还叫你去跑它的源码或文档都在这儿露出来。
 
@@ -659,6 +716,7 @@ def main() -> int:
     check_recording_bridge_command()
     check_recording_bridge_autostart()
     check_plugin_router_mounting()
+    check_config_readiness_selfcheck()
     check_no_launcher_left()
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0

@@ -125,6 +125,33 @@ if (-not $node) {
     }
 }
 
+# 6. 点检要的那几个 profile 配置：只问在跑的那个服务，脚本自己不再解析 config.yaml。
+# 那几个 key 里三个是每次运行现读、recording_bridge.autostart 是起服务时读一次，
+# 所以"文件里写了"和"这个进程里有"是两件事——这条答后者，判据在服务端（pointcheck/readiness_api.py）。
+$apiBase = if ($env:MUNK_API_BASE) { $env:MUNK_API_BASE.TrimEnd('/') } else { "http://127.0.0.1:16888" }
+try {
+    $readiness = (Invoke-WebRequest -Uri "$apiBase/v1/pointcheck/readiness?fmt=text" -UseBasicParsing -TimeoutSec 3).Content
+} catch { $readiness = "" }
+if (-not $readiness) {
+    Show-Check "可选" "配置生效" $False "问不到 $apiBase 上的服务（没起，或端口不是这个）" `
+        "起服务后再跑一次本脚本：.venv\Scripts\munk.exe serve --port 16888（换端口就设 `$env:MUNK_API_BASE）"
+} elseif ($readiness -notmatch '# 点检配置自检') {
+    # 路由没挂上时 /v1/... 会被 UI 的 catch-all 兜成 200 HTML，光数 FAIL 行会假绿
+    Show-Check "可选" "配置生效" $False "$apiBase 回的不是自检内容（路由没挂上就会被前端兜底吞成 HTML）" `
+        "重装本包再重启 serve：pip install -e packages\agents\pointcheck-runner --no-deps"
+} else {
+    $lines = @($readiness -split "\r?\n" | Where-Object { $_ })
+    $bad = @($lines | Where-Object { $_ -match '^\[FAIL\]' }).Count
+    $total = @($lines | Where-Object { $_ -match '^\[' }).Count
+    if ($bad -eq 0) {
+        Show-Check "可选" "配置生效" $True "$apiBase 报的 $total 项全部生效"
+    } else {
+        Show-Check "可选" "配置生效" $False "$apiBase 有 $bad 项没生效（下面原样贴服务的回答）" `
+            "改完 profile 的 config.yaml：只有 recording_bridge.autostart 要重启 serve，其余每次运行现读"
+        $lines | Where-Object { $_ -notmatch '^结论' } | ForEach-Object { Write-Host ("       {0}" -f $_) }
+    }
+}
+
 Write-Host ""
 if ($script:failed) {
     Write-Host "结论：必需项未满足，先补齐再运行 scripts\setup.ps1"
