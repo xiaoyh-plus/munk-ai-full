@@ -44,13 +44,13 @@ git format-patch v0.34.1 -o patches/
 
 ## 改动清单
 
-（尚无改动。以下为已确认、待按需实施的候选项。）
+P1–P21 见下面逐条（P22 加了当天又撤销，条目仍留在原位占号，别拿它去做别的改动）。**（2026-12-18 订正）**这里原先写"尚无改动，以下为候选项"，是从建文件那天留下来的错话——P1 起就都落进源码了；`patches/` 那条导出命令也一直没跑过，本文件是目前唯一完整的改动记录。
 
 ### P1 recording bridge 在 Windows 上退出时抛 AttributeError
 
 - 状态：未改
 - 位置：`src/munk/services/recording/bridge_manager.py:409`，`RecordingBridgeManager._terminate_process_group`
-- 症状/动机：`os.killpg` 是 POSIX-only，Windows 上不存在该属性；except 子句只捕获 `ProcessLookupError`，所以 `shutdown()`（同文件 :176-188）在 Windows 上必然抛 `AttributeError`。`munk serve` 默认启动 recording bridge（`src/munk/adapters/local_api/app.py:54`、`app_lifespan.py:46-49`），因此每次退出都会踩。
+- 症状/动机：`os.killpg` 是 POSIX-only，Windows 上不存在该属性；except 子句只捕获 `ProcessLookupError`，所以 `shutdown()`（同文件 :176-188）在 Windows 上必然抛 `AttributeError`。`munk serve` 默认启动 recording bridge（`src/munk/adapters/local_api/app.py:74`、`app_lifespan.py:46-49`），因此每次退出都会踩。
 - 改动（待定）：Windows 分支改用 `process.terminate()`，超时后用 `taskkill /F /T /PID <pid>` 兜底。注意 `_start_process`（:325）传的 `start_new_session=True` 在 Windows 上是空操作，子进程未被隔离，只 terminate 父进程会留下 node 子进程，所以必须带 `/T`。
 - 换基线时的判定方法：grep `os.killpg` 与 `except ProcessLookupError`；若上游已加平台分支则本条作废。
 
@@ -64,14 +64,13 @@ git format-patch v0.34.1 -o patches/
 
 ### P3 `munk serve` 无条件启动 recording bridge
 
-- 状态：上游未改，已绕开（2026-12-06 实测）。标题里的"无条件"只对 `munk serve` 这条 CLI 路径成立——`create_local_api_app()` 本来就有 `start_recording_bridge` 参数，我们直接调它并传 `False`，不需要动代码。
-- 位置：`src/munk/adapters/local_api/app.py:54`（默认值 `start_recording_bridge: bool = True`）
-- 症状/动机：`serve_local_api()`（`src/munk/adapters/local_api/server.py:9-23`）不透传该参数，CLI 也没有开关或环境变量。启动时 `app_lifespan.py:46-49` 直接 `bridge_manager.ensure_running()` 且无异常保护，node 侧产物不存在就抛 `RecordingBridgeError`，服务起不来。这对"只跑 Android 点检、不需要投屏"的场景是纯阻碍。
-- 改动（已不需要）：直接调 `create_local_api_app(..., start_recording_bridge=False)` 即可绕开。若以后必须用 `munk serve` 这条 CLI，才需要把默认值改为读环境变量（例如 `MUNK_DISABLE_RECORDING_BRIDGE`），或在 `serve_local_api` 透传参数——改动面 1-3 行。
+- 状态：**已收进上游，见 P20**（2026-12-18）。原先是"上游未改、我们用自建的 serve 脚本直接调 `create_local_api_app(..., start_recording_bridge=False)` 绕开"；launcher 删掉后这条绕法没有了，改成上游 CLI 带 `--disable-recording-bridge`、配置带 `local.recording_bridge.autostart`。
+- 位置：`src/munk/adapters/local_api/app.py:74`（默认值 `start_recording_bridge: bool = True`）
+- 症状/动机：`serve_local_api()`（`src/munk/adapters/local_api/server.py:9-24`）原先不透传该参数，CLI 也没有开关或环境变量。启动时 `app_lifespan.py:46-49` 直接 `bridge_manager.ensure_running()` 且无异常保护，node 侧产物不存在就抛 `RecordingBridgeError`，服务起不来。这对"只跑 Android 点检、不需要投屏"的场景是纯阻碍。
 - 绕开后失去什么：只失去投屏/录制相关工作区（`sidecars/recording-bridge-local`），跑 case、judge、读 run 记录都不经过它。是否连带影响 `/v1/interactive/sessions` 的实时看屏**未实测**，只确认了点检链路不调用它。
 - 前端实测补充（2026-12-06）："起服务不需要 node"成立，但"浏览器里有页面"需要先构建 web-ui：`npm install` 会因 `openapi-typescript@7.13.0` 的 peer 要求 `typescript ^5.x` 而撞上 `apps/web-ui/package.json:52` 的 `~6.0.0`（pnpm 对此只告警，npm 硬失败），需 `--legacy-peer-deps`；该冲突只影响契约生成脚本，`vue-tsc --build` 与 `vite build` 均通过（构建产物 `node_modules` 285 MB、`dist` 约 1.5 MB，两者已 gitignore）。
-- 连带结论：P3 绕开后，跑 case → judge → 读记录这条链不需要 node；node 只在"让 web-ui 有页面"时用一次（见上一条实测补充）。`pnpm-workspace.yaml` 只列了三个互不引用的包，无 catalog、无任何 `workspace:` 协议用法，所以 npm 用 `--prefix` 逐个装完全等价，pnpm 并非必需；唯一代价是 `pnpm-lock.yaml`（lockfileVersion 9.0）npm 读不了，需要重新解析版本。web-ui 未构建时对应路由只返回 503 与构建提示（`src/munk/adapters/local_api/ui_routes.py:20-35`），不影响 Local API、runner 与 judge。运行期硬编码 `pnpm` 的位置共三处：`src/munk/runtime_distribution/build_env_assets.py:54`（仅构建 standalone runtime 时）、`src/munk/services/recording/bridge_manager.py:341`（dev 布局下启动录屏桥，P3 绕过）、`src/munk/services/ios/ios_device_bridge_manager.py:294`（iOS，Windows 用不到）。
-- 换基线时的判定方法：grep `start_recording_bridge`，看 CLI 是否已暴露开关。
+- 连带结论：P3 绕开后，跑 case → judge → 读记录这条链不需要 node；node 只在"让 web-ui 有页面"时用一次（见上一条实测补充）。`pnpm-workspace.yaml` 只列了三个互不引用的包，无 catalog、无任何 `workspace:` 协议用法，所以 npm 用 `--prefix` 逐个装完全等价，pnpm 并非必需；唯一代价是 `pnpm-lock.yaml`（lockfileVersion 9.0）npm 读不了，需要重新解析版本。web-ui 未构建时对应路由只返回 503 与构建提示（`src/munk/adapters/local_api/ui_routes.py:20-35`），不影响 Local API、runner 与 judge。运行期硬编码 `pnpm` 的位置共三处：`src/munk/runtime_distribution/build_env_assets.py:54`（仅构建 standalone runtime 时）、`src/munk/services/recording/bridge_manager.py:341`（dev 布局下启动录屏桥，P3 绕过、P20 已加 npm 兜底）、`src/munk/services/ios/ios_device_bridge_manager.py:294`（iOS，Windows 用不到）。
+- 换基线时的判定方法：grep `start_recording_bridge`，看 CLI 是否已暴露开关（本仓库的 P20 已加，上游若有官方开关就以官方为准，删掉 P20 的 `serve_command` 半边）。
 
 ### P4 pyproject 的 license 分类器与 License.txt 矛盾
 
@@ -139,7 +138,7 @@ git format-patch v0.34.1 -o patches/
 - 动机：见 U7。首页/运行记录/运行详情/定时任务/设备五处要么写死 `'all'` 要么以"全部"为默认标签页，只要机器缺任一平台的工具链，整片设备接口 500，健康的平台也一个都看不见。P8 只能救一个页面，且救不了"默认全部"的设备页。
 - 改动：把无 platform 的循环抽成 `discover_devices()`，逐工厂 `try/except Exception`；失败的工厂记一条 `DeviceDiscoveryFailureData(runtime, message)` 并 `_logger.warning`，成功的照常 `extend` 后统一排序。`list_devices_payload(None)` 把失败列表放进 `data.discovery_failures`。显式带 platform 的路径**语义不变**：仍是单工厂、失败仍抛（要 iOS 就该看见 iOS 为什么没有）。`list_discovered_devices()` 保持原签名，所以 `count_connected_devices()` 与 `device_control.py:114` 的设备解析不受影响。
 - 为什么不是"降级成一条 unavailable 设备"：那样它会出现在下拉里、能被选中，然后 run 报一个和真因无关的错。改成 items 只放真设备 + failures 显式列出，接口不撒谎。代价是 web-ui 当时不读 `discovery_failures`，页面上只看到"当前没有可用设备"而看不到原因（这条已由 P10 补上）。
-- 影响面：只影响不带 platform 的整片发现。新增响应字段对两个 MCP handler（`tool_handlers.py:89`、`device_tool_handlers.py:78`）和 openapi-fetch 前端都向后兼容（`normalizeDeviceDescriptor` 只挑已知字段，多余字段忽略）。**动了上游 Python，必须重启 `serve_munk_api.py` 才生效。**
+- 影响面：只影响不带 platform 的整片发现。新增响应字段对两个 MCP handler（`tool_handlers.py:89`、`device_tool_handlers.py:78`）和 openapi-fetch 前端都向后兼容（`normalizeDeviceDescriptor` 只挑已知字段，多余字段忽略）。**动了上游 Python，必须重启 `munk serve` 才生效。**
 - 验证（本机，零模型调用）：`verify_upstream_patches.py` 新增 4 条断言（坏工厂不连坐 / 失败被报告 / 显式平台路径不变 / 字段进序列化）全 PASS，原有 10 条不变；重启后 `GET /v1/devices` → 200 且 `discovery_failures:[{runtime:"ios",…}]`，`?platform=android` → 200；浏览器实测首页、运行记录、定时任务、设备四页的 `/v1/devices` 全部 200（此前是 500）。
 - 换基线时的判定方法：`grep -n "def discover_devices" src/munk/adapters/shared/device_queries.py`；若上游的无 platform 分支已自带 per-factory try/except 则本条作废，但上游未必有 `discovery_failures` 这个响应字段，届时确认失败平台是"被吞"还是"被报告"。
 
@@ -157,33 +156,34 @@ git format-patch v0.34.1 -o patches/
 
 ### P12 optimize 子操作做成开关（默认关）+ 把子进程的存储根对齐回父进程（U9）
 
-- 状态：已改（2026-12-10，0-token 双向验证 + serve 已重启生效；**"打开开关后 optimize 真能跑通"只验到路径解析这一层，没真发那一发请求**）
-- 位置：`packages/agents/pointcheck-runner/scripts/serve_munk_api.py` 新增 `align_child_operation_home()` 和 `suppress_optimize_post_action()`，`main()` 里各加一行 print。**上游 0 行改动**，与 P3/P11 同类。
+- 状态：**已改，且 2026-12-18 随 launcher 退役整体搬进上游**——开关成了 `config.post_run.optimize_case`（见 **P19**），根目录对齐由官方 `munk serve` 自己做（见 **U9**）。本条保留是因为动机、代价与那批实测证据都属于它，改的只是"落在哪个文件"。
+- 现在的位置：`src/munk/services/running/post_run_child_operations.py`（`run_case_completion_hooks` 里的门）、`src/munk/config/schema.py`（`PostRunChildOperationsConfig`）、`src/munk/config/resolve.py`（`resolve_post_run_child_config`）、`src/munk/services/running/operation_service.py`（两处调用点传 `resolved_config`）。**曾经的位置**：`packages/agents/pointcheck-runner/scripts/` 下那个已删除的 serve 脚本里的两个封点函数。
 - 动机：见 U9。用户 2026-12-10 的决定是"这个功能要留，但先关掉，等 AI 通道稳了再打开"——所以要的是一条**开关**，不是删能力；顺带把 U9 那个"子进程找不到 plan"的根因修掉，否则将来打开开关它还是原样红。
-- 改动一（对齐根目录，无条件生效）：`os.environ.setdefault("MUNK_HOME", str(default_profile_home().resolve()))`。对父进程是**恒等操作**（`user_data.py:9-13` 没设时算出来的就是同一个路径），但子进程走 `cli.py:53` 的 WORKSPACE 分支时会被 `storage_mode.py:60-63` 的 ENV_OVERRIDE 截住，`paths.assets_root()` → `assets_home()` → `munkai_home()/assets` 因此落到 profile 那棵树。
-- 改动二（开关，默认关）：把 `post_run_child_operations._run_optimize_child_if_needed` 这个模块全局换成同签名的 no-op——`run_case_completion_hooks` 在 :28 就是按名字调它的。开回来：`MUNK_OPTIMIZE_POST_ACTION=1` 重启。上游**没有**这个开关（`OptimizeCasePolicy.should_trigger` 只看 judge 写的 `needs_optimization`，见 `policy.py:14-29`）。
-- 影响面：只影响"judge 认为该优化时是否自动追一条 `optimize_case` 子操作"。判定、产物、时间线、页面都在 hooks 之前写完，逐字不变；`_run_knowledge_post_action_if_needed` 那条仍由 P11 单独管，两个开关互不影响。⚠️ **`align_child_operation_home()` 不只作用于 optimize**：任何由 API 派生的 CLI 子进程（例如 `detach=true` 提交的 run）都会跟着落到 profile 根。**副作用**：在这台机器上从 serve 里派生的命令再想用 `<repo>/.munk` 那棵 workspace 树，得显式给 `MUNK_HOME`；直接开终端敲 `munk` 不受影响（serve 的进程环境不外泄）。
-- 验证（本机，零模型调用）：**行为级**——一次性脚本拿今天 006 真实的 `result.json` 走一遍（脚本落在 `/tmp`，跑完即弃，可复现的部分见下一条）：`verdict=failed`、`build_optimize_trigger_candidate` 非空、`OptimizeCasePolicy().should_trigger()` **本应 True**、`should_trigger_knowledge_post_action()` 本应 True（条件全中，说明封得住不是因为"本来就不会触发"）；补丁后 `run_case_completion_hooks()` 调用后 `operations` 分组计数逐字不变（`optimize_case` 2 / `knowledge_post_action` 2 / `run_case` 6）。根目录那条是双向对照：不设 `MUNK_HOME` 时子进程入口算出 `assets_root=/Users/xiaoyh/Desktop/munk-ai-full/.munk/assets` 且 plan `exists=False`（复现 U9 报错），设成 profile 根后 `assets_root=/Users/xiaoyh/Library/Application Support/MunkAI/assets` 且 **plan `exists=True`**。
-- 可复现的检查：`scripts/verify_upstream_patches.py` 新增 `check_post_run_child_switches()` 六条断言（两个开关设 1 时不替换 / 默认态确实换掉了 hooks 模块全局 / 外部显式 `MUNK_HOME` 不被改写 / 钉完 `munkai_home()==default_profile_home()`）。全量在 P13/P14 入库后是 **25 PASS、0 failure**（2026-12-17 这台 macOS 重跑）。它验的是"挂对了地方"，不重发真实 result。
-- 生效确认：serve 10:40:30 重启，`/tmp/munk_serve.log` 连打四行（runner 挂载 / post action 关闭 / 根目录对齐 / optimize 关闭），`GET /v1/devices` 200 且两台设备在位。
+- 改动一（对齐根目录）：**不再由我们做**。官方 `munk serve` 入口第一件事就是 `apply_default_home(StorageMode.PROFILE)`（`src/munk/adapters/cli/serve_command.py:88`），它会把 `MUNK_HOME` 写进自己的进程环境（`src/munk/storage_mode.py:59-72`），而子进程是 `os.environ.copy()` 起 CLI（`services/operations/launcher.py:41`），于是父子看同一棵树。我们当年是因为绕开了这条 CLI 才需要自己钉。外部已设 `MUNK_HOME` 时走 `ENV_OVERRIDE` 分支，不会被改写。
+- 改动二（开关，默认关 → 现在默认**开**，由配置关）：`run_case_completion_hooks` 先读 `resolve_post_run_child_config(config)`，`optimize_case: false` 时连 `_run_optimize_child_if_needed` 都不进。开回来：profile 配置里删掉这行或设 `true`，重启 serve。上游原本**没有**这个开关（`OptimizeCasePolicy.should_trigger` 只看 judge 写的 `needs_optimization`，见 `policy.py:14-29`），所以这条门是我们加的。
+- 影响面：只影响"judge 认为该优化时是否自动追一条 `optimize_case` 子操作"。判定、产物、时间线、页面都在 hooks 之前写完，逐字不变；`_run_knowledge_post_action_if_needed` 那条有自己独立的键，两个开关互不影响。⚠️ 改动一现在是**无条件**的上游行为：任何由 API 派生的 CLI 子进程都落到 profile 根。副作用与当年相同——在这台机器上从 serve 里派生的命令再想用 `<repo>/.munk` 那棵 workspace 树，得显式给 `MUNK_HOME`；直接开终端敲 `munk <命令>` 走的是 WORKSPACE 默认，不受影响。
+- 验证（本机，零模型调用）：**行为级**——一次性脚本拿 12-10 那发 006 真实的 `result.json` 走一遍：`verdict=failed`、`build_optimize_trigger_candidate` 非空、`OptimizeCasePolicy().should_trigger()` **本应 True**、`should_trigger_knowledge_post_action()` 本应 True（条件全中，说明关得住不是因为"本来就不会触发"）；关闭态下 `run_case_completion_hooks()` 调用后 `operations` 分组计数逐字不变（`optimize_case` 2 / `knowledge_post_action` 2 / `run_case` 6）。根目录那条是双向对照：不设 `MUNK_HOME` 时子进程入口算出 `assets_root=/Users/xiaoyh/Desktop/munk-ai-full/.munk/assets` 且 plan `exists=False`（复现 U9 报错），profile 根下 `assets_root=/Users/xiaoyh/Library/Application Support/MunkAI/assets` 且 **plan `exists=True`**。
+- 可复现的检查（**2026-12-18 重写**）：`scripts/verify_upstream_patches.py` 的 `check_post_run_child_switches()` 用 recorder 顶掉两个子函数、只数"网关放不放行"（无配置文件 / 两个都关 / 只关 optimize / `post_run: {}` 四种配置），`check_child_operation_home()` 验 `apply_default_home(PROFILE)` 确实把 `MUNK_HOME` 写进环境且外部值不被覆盖，`check_plan_run_progress()` 之外再加 AST 断言"两处调用点都传了 `resolved_config`"。不再 import 任何我们的起服务脚本。
+- 生效确认（历史记录，2026-12-10）：当时靠 serve 启动横幅连打四行确认补丁在常驻进程里是活的；launcher 删除后这条判活改成 `verify_upstream_patches.py` 全绿 + `/v1/devices` 200（`munk serve` 的横幅在重定向时是块缓冲的，别拿它判活）。
 - **非 passed 行的复验（2026-12-17，模拟器，真发的那五发）**：当天 5 条 `run_case` 里有 **010 `inconclusive`（judge 亲笔 `needs_optimization: true`）和 009 `failed`**，条件全中；跑完后 `operations.sqlite3` 的分组计数仍是 `optimize_case` **2** / `knowledge_post_action` **2** / `run_case` **11**（12-10 那次的基线是 2/2/6）。两个开关在真实非 passed 行上兜住了，没追子操作、详情页也没再挂 U9 那个红叉。
-- 换基线时的判定方法：`grep -n "_run_optimize_child_if_needed\|MUNK_HOME" packages/agents/pointcheck-runner/scripts/serve_munk_api.py`；若上游给 optimize 加了配置开关（`local.agents.*` 或请求字段）就把本条的改动二换成官方开关，改动一仍要保留——除非上游让 `launcher.py` 透传父进程 home（查 `grep -n "OPERATION_DB_ENV" src/munk/services/operations/launcher.py` 那几行是否多了 `ENV_MUNK_HOME`）。
+- 换基线时的判定方法：`grep -n "resolve_post_run_child_config" src/munk/services/running/post_run_child_operations.py`；若上游自己给 post-run 子操作加了配置开关，删掉我们那三处（schema / resolve / 门）改用官方键，注意 `operation_service.py` 的两处 `resolved_config=` 传参要一并撤。根目录对齐无需再验：`grep -n "apply_default_home(StorageMode.PROFILE)" src/munk/adapters/cli/serve_command.py` 在就行。
 
 ### P11 暂时关掉自动追加的 knowledge_post_action 子操作（U8 的成本半边）
 
-- 状态：已改（2026-12-09，模块层 0-token 验证 + serve 重启生效 + **17:32 真机（模拟器）那发失败的 run 已端到端复验，见"验证"条**）
-- 位置：`packages/agents/pointcheck-runner/scripts/serve_munk_api.py` 的 `suppress_knowledge_post_action()`。**上游 0 行改动**，与 P3 同类（都在我们的 serve launcher 里挂）。
+- 状态：**已改，且 2026-12-18 随 launcher 退役搬进上游**——开关成了 `config.post_run.knowledge_post_action`（见 **P19**）。原先的落点是"我们在 serve 脚本里把触发函数换成恒 False"，动机、代价、那批端到端证据都还是这条的。
+- 现在的位置：`src/munk/services/running/post_run_child_operations.py`（`run_case_completion_hooks` 里读 `resolve_post_run_child_config` 的那道门）、`src/munk/config/schema.py`、`src/munk/config/resolve.py`。
 - 动机：见 U8。实测每行只要 verdict≠passed 就多烧 18k–33k，而且崩点在校验自己的输出模型之前，失败信息还和点检无关。
-- 改动：把 `munk.services.running.post_run_child_operations.should_trigger_knowledge_post_action` 这个**模块全局**换成恒返回 False 的同签名函数——`post_run_child_operations.py:132` 就是按这个名字调的，所以换它即封住提交，`should_trigger_knowledge_post_action` 的原件在 `post_run_analysis/trigger.py:20` 一字未动。恢复：`MUNK_KNOWLEDGE_POST_ACTION=1` 重启。
-- 为什么不打 `operation_service`：`operation_service.py:29` 是 `from ... import run_case_completion_hooks`，绑的是它自己的模块全局，换 `post_run_child_operations.run_case_completion_hooks` 打不到已绑引用；换内层这个函数一处就同时覆盖 `operation_service.py:60`（单行）和 `:251`（run plan 的子 case）。
-- 影响面：只砍"失败行自动长出知识卡片"。`_run_optimize_child_if_needed`（`optimize_case` 子操作）**没被动**，那条另有自己的开关（`OptimizeCasePolicy`）。我们自己的 `scripts/run_case.py` 本来就不经过 `run_case_completion_hooks`（全仓只有 `operation_service.py` 两处调用），所以它从来不会触发 post action。
-- 为什么 launcher 进程内打补丁够用：web-ui 的入口是 `POST /v1/run/case` 且 `apps/web-ui/src/features/tests/pages/CaseDetailPage.vue:253-262` 传 `{ wait: false, detach: false }` → 走 `background_operation_supervisor.submit`（同进程后台任务），不是子进程；只有 `detach=true` 才会 `build_submit_argv` 起新进程。旁证：那次 run 的 `run.log` 在 run 结束（16:22:16）之后还继续写进设备轮询日志（16:22:21/31/40、16:34:33 三条），说明 run 的日志 handler 挂在常驻的 serve 进程上。**`munk` CLI 直接 run 是另一个进程，本补丁覆盖不到。**
+- 改动：`post_run.knowledge_post_action: false` 时连 `_run_knowledge_post_action_if_needed` 都不进，因此 `should_trigger_knowledge_post_action`（`post_run_analysis/trigger.py:20`，被 `post_run_child_operations.py:138` 按名字调）根本不会被问到。**原件一字未动**，判定链路也一字未动。开回来：删掉这行或设 `true`，重启 serve。
+- 为什么门加在 `run_case_completion_hooks` 而不是 `operation_service`：单行（`operation_service.py:59`）和 run plan 的子 case（`:251`）都汇到这一个函数，且两处现在都把 `resolved_config` 传进来——一个门覆盖两条入口，不用在调用侧各加一次判断。
+- 影响面：只砍"失败行自动长出知识卡片"。`optimize_case` 那条另有自己的键（P12/P19），互不影响。我们自己的 `scripts/run_case.py` 本来就不经过 `run_case_completion_hooks`（全仓只有 `operation_service.py` 两处调用），所以它从来不会触发 post action。
+- 与"进程内打补丁"那段的关系（历史）：当年封点在常驻 serve 进程的模块全局上，所以只对"从 API 起的 run"生效，`munk` CLI 直接 run 是另一个进程、覆盖不到。**改成配置之后不再有这条边界**：谁读到这份 config，谁就按它走；从官方 `munk serve` 派生的子进程同样继承（`MUNK_HOME` 与配置上下文都在父进程里定下）。仍要重启才生效，因为配置是进程启动时读的。
+- 为什么"重启 serve 才生效"这条要求跑不掉（实测依据，12-09）：web-ui 的入口是 `POST /v1/run/case` 且 `apps/web-ui/src/features/tests/pages/CaseDetailPage.vue:253-262` 传 `{ wait: false, detach: false }` → 走 `background_operation_supervisor.submit`（同进程后台任务），不是子进程；只有 `detach=true` 才会 `build_submit_argv` 起新进程。旁证：那次 run 的 `run.log` 在 run 结束（16:22:16）之后还继续写进设备轮询日志（16:22:21/31/40、16:34:33 三条），说明 run 的日志 handler 挂在常驻的 serve 进程上。所以配置和代码都是"起服务那一刻读进去"的。
 - 不影响的：判定链路在它之前已经全部落盘——`pointcheck_local_report.json`、`judge_result.json`、`result.json`、时间线都写完才调 hooks，所以 verdict、产物、页面展示逐字不变。
 - 连带（**修正 U8 的修法选择**）：库里知识卡片保持 0 张（`assets/apps/android-settings/` 只有 `app.yaml` + `introduction.md`，没有 knowledge 构建目录；`operations.sqlite3` 里那 2 条 `knowledge_post_action` 都以失败收口），于是 `loader.py:23-33` 一直走 document-backed 读侧，**不再需要先下 `nomic-embed-text-v1.5`（91 MB）**——U8 的修法 ① 可以挂起。要恢复闭环时先补模型，否则回到"烧完 token 再报缺模型"的原状态。
-- 验证（本机，零模型调用）：拿今天 007 真实的 `result.json` 构造 `CaseExecutionResult`，`verdict=failed`、`artifacts` 含 `result` → 打补丁前 `should_trigger=True`，补丁后 `False`。运行侧：`serve_munk_api.py` 16:52:54 改动、进程 17:32:22 启动（晚于改动），`/private/tmp/munk_serve.log` 第 3 行是"已关闭：非 passed 行不再自动追加 knowledge_post_action 子操作"——**补丁在常驻进程里是活的**。
+- 验证（本机，零模型调用）：配置层——`verify_upstream_patches.py::check_post_run_child_switches()` 四种配置（无配置文件 / 两个都关 / 只关 optimize / `post_run: {}`）逐一断言 recorder 被调序列，全 PASS。行为层（历史，12-09）：拿 007 真实的 `result.json` 构造 `CaseExecutionResult`，`verdict=failed`、`artifacts` 含 `result` → 未关时 `should_trigger=True`、关后整条 hooks 不进这个函数。
 - 端到端复验的基线（2026-12-09 17:4x 从 `-readonly` 打开的 `~/Library/Application Support/MunkAI/operations/operations.sqlite3` 读的，`operations` 按 `kind,status` 分组）：`knowledge_post_action|failed|2`、`optimize_case|failed|1`、`run_case|succeeded|4`、`run_case|cancelled|1`。库里那条 `optimize_case|failed|1` 就是 17:32 那发的产物，新增的是它不是 post action。（列名是 `kind` 不是 `operation_type`。）
-- **端到端已复验（2026-12-09 17:32:35，`op_20261209093235_7e000e3c`，模拟器 `emulator-5554` 跑 003）**：这发是真数据不是构造——`status=finished`、`verification_verdict=failed`、`artifacts` 里有 `result`、`token_usage` 3 请求 8,166 token（`qwen3-vl-plus`），也就是**触发条件三条全中**。补丁前同一条链在 16:22 的 007 上会追出 `knowledge_post_action`（U8 实测二），这次库里 post action 仍是 2 行、run 目录下没有 `knowledge/`，而同一次 `run_case_completion_hooks` 里**前面的 `_run_optimize_child_if_needed` 照常追出了 `optimize_case` 子操作**（`op_20261209093309_f2009427`，见 U9）。同一个进程、同一次 hooks 调用，一个没建、一个建了——这才叫封住了那一条而不是整个 hooks。
-- 换基线时的判定方法：`grep -n "should_trigger_knowledge_post_action" src/munk/services/running/post_run_child_operations.py`；若上游加了配置开关（`local.agents.*` 或请求字段），删掉本条改用官方开关。
+- **端到端已复验（2026-12-09 17:32:35，`op_20261209093235_7e000e3c`，模拟器 `emulator-5554` 跑 003）**：这发是真数据不是构造——`status=finished`、`verification_verdict=failed`、`artifacts` 里有 `result`、`token_usage` 3 请求 8,166 token（`qwen3-vl-plus`），也就是**触发条件三条全中**。封点生效前同一条链在 16:22 的 007 上会追出 `knowledge_post_action`（U8 实测二），这次库里 post action 仍是 2 行、run 目录下没有 `knowledge/`，而同一次 `run_case_completion_hooks` 里**前面的 `_run_optimize_child_if_needed` 照常追出了 `optimize_case` 子操作**（`op_20261209093309_f2009427`，见 U9）。同一个进程、同一次 hooks 调用，一个没建、一个建了——这才叫封住了那一条而不是整个 hooks。
+- 换基线时的判定方法：`grep -n "resolve_post_run_child_config" src/munk/services/running/post_run_child_operations.py`；若上游自己给 post-run 加了配置开关，改用官方键并撤掉我们那三处（schema / resolve / 门）。
 
 ### P13 上游 `AndroidDevice.info()` 拿不到 serial（`device_ref` 恒为 None）
 
@@ -199,18 +199,18 @@ git format-patch v0.34.1 -o patches/
 
 ### P14 录屏 sidecar 改由 npm 装的 `fastify-cli` 启动（不再要求 pnpm）
 
-- 状态：已改（2026-12-10，本机模拟器端到端实测）
-- 位置：`packages/agents/pointcheck-runner/scripts/serve_munk_api.py`，`use_npm_recording_bridge()`（封在 `RecordingBridgeManager._build_command` 这个模块级方法上，上游 0 行改动）。上游被改的那段是 `src/munk/services/recording/bridge_manager.py:340-358` 的 dev 分支。
-- 症状/动机：就是 P3 那条"运行期硬编码 `pnpm` 共三处"里的第二处。上游 dev 布局下起桥是 `pnpm --dir sidecars/recording-bridge-local exec fastify start …`，且 `:342` 拿不到 `pnpm` 直接抛 `missing local Node.js or pnpm executable`。这台机器的 Node 是手工放的独立副本，pnpm 装不上（见"Mac 开发机"环境记录），而 sidecar 的依赖本来就能用 npm 解——`sidecars/recording-bridge-local/package.json` 里没有任何 `workspace:` 协议依赖，`pnpm-workspace.yaml` 那三个包互不引用。
-- 改动：`bridge_hooks.shutil_which("node")`（上游同一条取名路径，`:340` + `:426`）与 `self.fastify_cli_path`（`:94-95`，`<cwd>/node_modules/fastify-cli/cli.js`）都在位时，返回 `[node, cli.js, "start", "-l", "warn", "-a", host, "-p", port, "dist/app.js"]`；参数形状、`cwd`、端口协商、`_start_process` 的 env 全不动，只换"谁来 exec"。**distribution 分支原样留给上游**（那条走 bundled node + `standalone_bootstrap.js`，不碰 pnpm 也不碰 npm）。"node 要在 PATH 上"这个前提上游 `:340` 本来就有，所以本条只摘掉 pnpm，没新增要求；另外读 `MUNK_NODE_BIN` 指绝对路径，因为**这台 Mac 的 Node 是手工放的独立副本、不在 PATH**（同 `MUNK_ADB_PATH` 的套路），仓里不写死任何机器相关路径。要退回上游起法设 `MUNK_RECORDING_BRIDGE=upstream`。
-- 为什么 `start_recording_bridge=False` 保留不动：它是"开机不自启"，不是"禁用录屏"——真正点录屏时 `create_bridge_session` 会懒调 `ensure_running()`（`:208`）自己把桥拉起来。留着这个 False 只是为了不让"可选 sidecar 没就绪"在 lifespan 里把整个 Local API 打死（P3 的原始症状），和录屏能不能用无关。
+- 状态：已改（2026-12-10 本机模拟器端到端实测；**2026-12-18 从封点改成上游源码本身**，见 **P20**）
+- 位置：现在是 `src/munk/services/recording/bridge_manager.py:340-373`——`RecordingBridgeManager._build_command` 的 dev 分支里直接写着"pnpm 在就用 pnpm，不在就用 node 跑 `node_modules/fastify-cli/cli.js`"。**曾经是**我们 serve 脚本里对 `_build_command` 的替换（`MUNK_RECORDING_BRIDGE=upstream` 可退回），那条脚本已删。
+- 症状/动机：就是 P3 那条"运行期硬编码 `pnpm` 共三处"里的第二处。上游 dev 布局下起桥是 `pnpm --dir sidecars/recording-bridge-local exec fastify start …`，且拿不到 `pnpm` 直接抛 `missing local Node.js or pnpm executable`。这台机器的 Node 是手工放的独立副本，pnpm 装不上（见"Mac 开发机"环境记录），而 sidecar 的依赖本来就能用 npm 解——`sidecars/recording-bridge-local/package.json` 里没有任何 `workspace:` 协议依赖，`pnpm-workspace.yaml` 那三个包互不引用。
+- 改动：`shutil_which("pnpm")` 有结果时**原样走上游那条命令**（一字未改），只有它为空时才走 `[node, <self.fastify_cli_path>, "start", "-l", "warn", "-a", host, "-p", port, "dist/app.js"]`；`node` 仍取 `shutil_which("node")`（上游 `HEAD:340` 就是这一条取名路径，**我们不给它加任何私有 env 或配置键**——node 装在哪属于那台机器的 PATH，见 P22 的撤销记录）。参数形状、`cwd`、端口协商、`_start_process` 的 env 全不动，只多一条兜底。**distribution 分支（bundled node + `standalone_bootstrap.js`）一个字没碰**。
+- 为什么 `recording_bridge.autostart: false` 保留（原 `start_recording_bridge=False`）：它是"开机不自启"，不是"禁用录屏"——真正点录屏时 `create_bridge_session` 会懒调 `ensure_running()`（`:208`）自己把桥拉起来。留着只是为了不让"可选 sidecar 没就绪"在 lifespan 里把整个 Local API 打死（P3 的原始症状），和录屏能不能用无关。现在这条走 P20 的配置 + CLI 参数。
 - 设备上留什么：跑完不留。`@yume-chan/adb-scrcpy` 的 `pushServer` 会把 `server.bin` 推到 `/data/local/tmp/scrcpy-server.jar`（`sidecars/recording-bridge-local/src/config.ts:7`）并在会话 stop 时删掉；实测两轮（进程内 smoke + 真服务 `rec_20261210_171629_833616_4bd4d483`）之后 `emulator-5554` 与 `1180245619` 的 `/data/local/tmp/` 都没有 scrcpy 残留（只有之前 P13 之前就存在的 `u2.jar` 和 `pointcheck_window_dump.xml`）。仓外只多一个录屏产物目录 `~/Library/Application Support/MunkAI/assets/recordings/android-settings/rec_*`。
 - 验证（本机，两层）：
-  - 进程内：`ensure_running()` 用封好的命令起桥 → `is_healthy()` True；`POST /sessions {device_ref: emulator-5554}` 200 → `POST /sessions/smoke-1/start` 200，`hello` = `{codec: 1748121140, deviceName: sdk_gphone64_arm64, width: 1080, height: 2400}`（1748121140 即 `'H264'` fourcc）——这一发同时证明 jar 抓得下来、推得上去、`app_process` 拉得起、MediaCodec 开了流；`DELETE` 204、`shutdown()` 后健康位转 False。
-  - 真服务：带 `MUNK_NODE_BIN` 重启 serve 后，启动横幅多出第 6 行"录屏 sidecar 起法：node + node_modules/fastify-cli/cli.js"；`POST /v1/recordings` → `POST .../begin` 返回 `status=recording`、`latest_frame_seq` 3 秒内从 1 涨到 15；子进程命令行实测为 `~/.local/share/node/v22.23.5/bin/node <repo>/sidecars/recording-bridge-local/node_modules/fastify-cli/cli.js start -l warn -a 127.0.0.1 -p 16900 dist/app.js`，父 pid 就是 serve —— 即"懒启动 + 我们的 exec + 真出帧"整条走通，不经 pnpm。`stop` 200。
-  - 自检：`verify_upstream_patches.py` 的 `check_recording_bridge_launcher()` 五条（开关、命令不再含 pnpm、fastify 参数形状不变、`MUNK_NODE_BIN` 生效、找不到可执行体时退回上游那条报错），全 stub 不碰 node 与设备；全量 25 PASS / 0 failure。
+  - 进程内（12-10 那次）：`ensure_running()` 用起好的命令拉起桥 → `is_healthy()` True；`POST /sessions {device_ref: emulator-5554}` 200 → `POST /sessions/smoke-1/start` 200，`hello` = `{codec: 1748121140, deviceName: sdk_gphone64_arm64, width: 1080, height: 2400}`（1748121140 即 `'H264'` fourcc）——这一发同时证明 jar 抓得下来、推得上去、`app_process` 拉得起、MediaCodec 开了流；`DELETE` 204、`shutdown()` 后健康位转 False。
+  - 真服务（12-10 那次）：带 `MUNK_NODE_BIN` 重启 serve 后，`POST /v1/recordings` → `POST .../begin` 返回 `status=recording`、`latest_frame_seq` 3 秒内从 1 涨到 15；子进程命令行实测为 `~/.local/share/node/v22.23.5/bin/node <repo>/sidecars/recording-bridge-local/node_modules/fastify-cli/cli.js start -l warn -a 127.0.0.1 -p 16900 dist/app.js`，父 pid 就是 serve —— 即"懒启动 + npm 装的依赖 + 真出帧"整条走通，不经 pnpm。`stop` 200。**那次是 P14 那版 `bridge_manager` 读 `MUNK_NODE_BIN`（launcher 也帮忙设过它）；2026-12-18 撤 P22 时把这个 env 一起删了，现在代码里没人读它，node 只看进程 PATH。**
+  - 自检（**2026-12-18 重写**）：`verify_upstream_patches.py::check_recording_bridge_command()` 直接调真 `_build_command`（不再替换它），stub 掉 `shutil_which` 与 `resolve_runtime_layout`，验六种形状：有 pnpm 时走上游原命令、无 pnpm 时走 node+fastify-cli、两条参数尾部逐字相同、node/pnpm 都没有时报上游那句错、sidecar 未构建时同样报错、报错话术指向进程 PATH、distribution 分支仍走上游。全 stub 不碰 node 与设备。真起桥一次（撤 P22 之后，2026-12-18）：`PATH="$HOME/.local/share/node/v22.23.5/bin:$PATH" python -c "RecordingBridgeManager(project_root=Path('.').resolve()).ensure_running()"` → `is_healthy()` True、`base_url=http://127.0.0.1:16900`，`shutdown()` 后进程回收；不发模型、不碰设备。
 - 顺带关掉 P3 的"未实测"：P3 里"绕开后是否连带影响实时看屏"当时没验，现已验**能通**（上面真服务那条），录屏不再是绕开的代价。
-- 换基线时的判定方法：`grep -n 'shutil_which("pnpm")' src/munk/services/recording/bridge_manager.py`；若上游 dev 分支已改成直接 `node node_modules/fastify-cli/cli.js`（或官方给了包管理器探测）则本条作废。
+- 换基线时的判定方法：`grep -n 'shutil_which("pnpm")' src/munk/services/recording/bridge_manager.py` 后面是否紧跟 `fastify_cli_path` 兜底；若上游自己已改成探测包管理器或直接跑 `node node_modules/fastify-cli/cli.js`，本条与 P20 的命令半边一起作废。
 
 ### P15 `run_plan` 的进度上报补上必填的 `phase`（U6 的根治）
 
@@ -258,7 +258,7 @@ git format-patch v0.34.1 -o patches/
 - 状态：**已改并在浏览器实测**。CSV：`http://127.0.0.1:16888/tests` 选 `packages/agents/pointcheck-runner/tables/settings.csv` 那 10 行真表 → `plan_20261218073029_a3a7e51c`。xlsx：同页选一份由 openpyxl 独立产出的真 OOXML（合并大标题压在第 1 行 + 表头在第 2 行 + 单元格内换行 + 后面挂一个"说明" sheet）→ `plan_20261218080645_3eb0c346`，10 条 case，警告"表头在第 2 行，之前 1 行按标题跳过"原样回显在弹窗里。两次落库文件的 `source_metadata` 都带 `page/entry/row_no/fingerprint/assert_*`，010 那种主观行只有前三项。
 - 动机：交付用法是「一张表跑完看报告」，而"表 → plan"这一步原来只有命令行（`scripts/import_table_to_plan.py`），换一台机器就要教一次。用户要求页面里能直接选表，并且明确"不拖拽也可以，读取文件就行，不要那么死板"；随后又指出实际场景里 Excel 比 CSV 常见，要求支持 xlsx 读取。
 - 位置与内容：
-  - **我们包里的（不算上游改动）**：`src/pointcheck/table.py` 把读表拆成 `csv_rows` / `requests_from_bytes`（:85，按 zip 头认 xlsx，不看扩展名）/ `parse_rows`（:120），`load_requests` 退化成"读文件再交给字节入口"；新增 `src/pointcheck/xlsx.py`（零依赖：zip + ElementTree，覆盖 sharedStrings / 富文本 run / inlineStr / 稀疏列引用 / 布尔 / 数字，带 part 数量与解压尺寸上限，看到 DTD 或实体声明直接拒）；新增 `src/pointcheck/table_plan.py`（`to_case` :17 + `raw_plan_from` :42，从脚本里提出来，CLI 与页面共用一份，免得两份 `to_case` 漂移）；新增 `src/pointcheck/table_import_api.py` = `POST /v1/pointcheck/plans:import-table`（:64）；`scripts/serve_munk_api.py:154` 的 `mount_table_import()` 用 `include_router` 挂上，开关 `MUNK_POINTCHECK_TABLE_API=0`。**落库走上游 `PlanImportService.import_plan`，不新写第二套校验和存储**。
+  - **我们包里的（不算上游改动）**：`src/pointcheck/table.py` 把读表拆成 `csv_rows` / `requests_from_bytes`（:85，按 zip 头认 xlsx，不看扩展名）/ `parse_rows`（:120），`load_requests` 退化成"读文件再交给字节入口"；新增 `src/pointcheck/xlsx.py`（零依赖：zip + ElementTree，覆盖 sharedStrings / 富文本 run / inlineStr / 稀疏列引用 / 布尔 / 数字，带 part 数量与解压尺寸上限，看到 DTD 或实体声明直接拒）；新增 `src/pointcheck/table_plan.py`（`to_case` :17 + `raw_plan_from` :42，从脚本里提出来，CLI 与页面共用一份，免得两份 `to_case` 漂移）；新增 `src/pointcheck/table_import_api.py` = `POST /v1/pointcheck/plans:import-table`（:64）；挂载**原先**靠 serve 脚本调 `include_router`（开关 `MUNK_POINTCHECK_TABLE_API=0`），现在由 `pyproject.toml` 里登记的 `munk.local_api.routers` entry point 交给 `create_local_api_app()` 扫挂，见 **P21**。**落库走上游 `PlanImportService.import_plan`，不新写第二套校验和存储**。
   - **格式不对的兜底（都在 `parse_rows` 里，12-18 用 12 种畸形表打真路由逐条验过）**：
     - 表头不再写死第一行：`locate_header`（:109）在前 10 行里找第一个含「点检项」或「预期结果」的行，找到就把上面的行按标题跳过并警告；找不到抛 `TableFormatError` → 422 `table_header_not_found`。改这条是因为原来"表头上面压一行大标题"（Excel 最常见）会静默导出一个每条 case 都叫「第 2 行」的空壳 plan。
     - 一行连点检项和预期结果都没有 → 丢弃 + 警告（原来是补一个「第 N 行」标题照样入库，尾部"备注：本表由测试组提供"会变成一条真会跑的 case）。
@@ -277,9 +277,59 @@ git format-patch v0.34.1 -o patches/
   - 落库是原子的（上游 `import_plan` 先全量校验再 `save`，`import_service.py:52-62`），所以不会出现"导了一半"；plan_id 每次重新生成，不会覆盖旧 plan。
   - xlsx 的已知边界：日期与数字样式不还原（Excel 把 `001` 存成数字就只能拿回 `1`，已用 fixture 钉成回归），`.xls`（97-2003 二进制）不支持，只读 workbook 里的第一个 sheet。
   - 本轮明确不做：页面里建 App（`POST /v1/apps` 仍撞 U5 的 embedding 422，建 App 还是 `--create-app` 那条磁盘路径）、表里的"核心/步数上限"列（等 U10/#26 定了一起做）。
-  - 换机器/新基线要记得：这条路由靠 `serve_munk_api.py` 挂载，**用官方入口起服务就没有它**，重启 serve 才会加载。
+  - 换机器/新基线要记得：这条路由靠我们包登记的 `munk.local_api.routers` entry point 挂载（P21），**包没装进那个 venv 就没有它**；改了路由或改了 pyproject 的 entry point 都要重装 + 重启 serve 才加载。
 - 验证（本机，**0 模型调用**）：`tests/test_offline.py` 103 条全绿（本条累计新增 29 条：文本读表 = 文件读表、引号内换行不拆成两行、GBK 表能读、UTF-16 抛错而不是读成乱码、sidecar 与入口进 `source_metadata`、xlsx 单元格四类取值、稀疏列不串位、第二个 sheet 不混入、坏 zip 与带 DTD 的 part 被拒、四种畸形表兜底、路由 200/422/404 三态、造出来的 cases 能过上游 `_normalize_cases` 白名单）；`npm run type-check` 退出码 0；`npx vitest run` = 172 passed / **2 failed**（就是 P16 里那条已用 HEAD worktree 证实的基线红灯），新增 `ImportPlanDialogTable.spec.ts` 3 条钉住"表不在前端 parse"、"二进制不被损坏"、"警告不导致重复导入"；浏览器实测见上两条 plan。
 - 换基线时的判定方法：`grep -n "plans:import-table" apps/web-ui/src/features/tests/components/ImportPlanDialog.vue`；若上游自己支持表格导入，或 importer 把验收标准透传了（#26），本条相应作废或与之合并。
+
+### P18 runner runtime 改由配置选名（我们的包正式登记 entry point）
+
+- 状态：已改（2026-12-18，0-token 全绿 + 官方 `munk serve` 起服务实测；**"官方 serve 下真发一行"没重跑**，见验证条）
+- 位置：`src/munk/config/schema.py`（`RunnerRuntimeConfig` + `MunkConfig.runner_runtime`）、`src/munk/config/resolve.py`（`resolve_runner_runtime_name`）、`src/munk/config/__init__.py`（导出）、`src/munk/services/running/service.py`（`create_runner_runtime(...)` 那一处调用加 `runtime_name=`）、`packages/agents/pointcheck-runner/pyproject.toml`（新增 `[project.entry-points."munk.runner.runtimes"] pointcheck = "pointcheck.munk_runtime:build_runner_runtime_factory"`）
+- 症状/动机：执行器原先是靠我们那个 serve 脚本替换模块全局 `munk.running.runtime.list_runner_runtime_factories()` 挂上去的，代价是"起服务必须走我们的脚本，官方 `munk serve` 里根本没有这条执行链"。读码确认上游早就接了名字——`resolve_runner_runtime_factory(runtime_name=None)`（`packages/agents/runner-agent-api/src/munk/running/runtime.py:41`），**只有调用侧**（`services/running/service.py`）永远不传。所以缺的是 1 行传参 + 一个配置字段，不需要任何替换。
+- 改动：`resolve_runner_runtime_name(config)` 把 `runner_runtime.runtime_name` 读成名字（空白串归一成 None）；service 把它作为 `runtime_name` 传给 `create_runner_runtime`；我们的包正式声明 runtime entry point。**刻意不给默认值**：不写这条配置就是"没选"，两个 runtime 并存时由上游抛 `RunnerRuntimeConflictError`，报错原文列清 available，比在我们侧猜一个默认诚实。
+- 影响面：`runtime_name` 默认 None，所以 `diagnose_runner_runtime()` 和任何不传名字的调用方行为逐字不变；只有我们这一处调用侧开始传。配置文件里没这个 section = 回到上游行为（单 runtime 时照选，双 runtime 时报冲突）。**改 pyproject 的 entry point 后必须重装一次这个包**（`pip install -e packages/agents/pointcheck-runner --no-deps`），entry point 是装包时烤进 dist-info 的，改源码不会刷新——本机第一次就漏了这步。
+- 验证（本机，零模型调用）：`verify_upstream_patches.py::check_runner_runtime_selection()` —— entry point 可见 `['local','pointcheck']`、按名字取到的是 pointcheck 工厂、不传名字确实抛冲突、编出来的名字抛 `RunnerRuntimeUnavailableError`、配置的读法（有值 / 空白 / 没这个 section）三种、AST 钉住调用侧确实传了 `runtime_name=resolve_runner_runtime_name(...)`。这台机器的 profile 配置解析出来是 `runner_runtime.runtime_name: pointcheck`（脚本以 INFO 行打出来）。**没有**再发真 run：起官方 serve 后跑一行要烧 judge 那一发（judge 无条件跑），这条链在 serve 进程里的选型路径与上面 in-process 检查走的是同一个 `create_runner_runtime`。
+- 换基线时的判定方法：`grep -n "runtime_name" src/munk/services/running/service.py`；若上游自己让调用侧从配置读 runtime 名（或给 `munk serve` 加了 `--runner` 参数），撤掉我们这三处（schema / resolve / 传参），只留 pyproject 里的 entry point 声明和配置里那行。
+
+### P19 两条 post-run 子操作做成配置开关 `local.post_run.*`（P11/P12 的落点搬家）
+
+- 状态：已改（2026-12-18，0-token 四种配置对照全绿；真实非 passed 行的端到端证据沿用 P11/P12 那两发，未重烧）
+- 位置：`src/munk/config/schema.py`（`PostRunChildOperationsConfig`）、`src/munk/config/resolve.py`（`resolve_post_run_child_config` + `ResolvedPostRunChildConfig`）、`src/munk/services/running/post_run_child_operations.py`（`run_case_completion_hooks` 加 `resolved_config` 参数并过门）、`src/munk/services/running/operation_service.py:59` 与 `:251`（两处调用把已持有的 `resolved_config` 传进去）
+- 症状/动机：见 P11/P12。原先两个开关是我们打在常驻进程上的模块全局替换，只在"从我们那个 serve 脚本起的进程"里生效，`munk` CLI 另起进程就漏；launcher 一删，这两个封点没有宿主了。上游本身没有这个开关（`OptimizeCasePolicy.should_trigger` 只看 judge 写的 `needs_optimization`，`knowledge` 侧只看 verdict），所以只能加。
+- 改动：`post_run.knowledge_post_action` / `post_run.optimize_case` 两个布尔，**默认 True**（= 上游原行为，不写配置什么都不变）；`run_case_completion_hooks` 先解析开关再决定进不进那两个 `_run_*_if_needed`。
+- 影响面：判定、产物、judge 结论、页面展示全部在 hooks 之前落盘，关门不动它们。`resolved_config` 是新加的**可选**参数（默认 None → 上游行为），所以第三方调用方不破。这台机器上 profile 配置把两条都设了 `false`（与 launcher 时代的默认一致）。
+- 验证（本机，零模型调用）：`verify_upstream_patches.py::check_post_run_child_switches()` 用 recorder 顶掉两个子函数，数"网关放不放行"：无配置文件 → `['optimize','knowledge']`；两个都关 → `[]`；只关 optimize → `['knowledge']`；`post_run: {}` → 两条都在。另加 AST 断言两处调用点都传了 `resolved_config`。
+- 换基线时的判定方法：`grep -n "resolve_post_run_child_config" src/munk/services/running/post_run_child_operations.py`；若上游给了官方键（`local.agents.post_run.*` 之类），换键名并撤掉我们这三处。
+
+### P20 录屏 sidecar：`_build_command` 的 npm 兜底与 serve 的自启开关都进上游（P3/P14 的落点搬家）
+
+- 状态：已改（2026-12-18，命令形状全 stub 验证 + 官方 serve 实测不拉起 sidecar；**改完之后没有再真录一次屏**，录屏本身那两发实测记在 P14）
+- 位置：`src/munk/services/recording/bridge_manager.py:340-373`（dev 分支加"没有 pnpm 就用 node 跑 fastify-cli"）、`src/munk/adapters/local_api/server.py:15/24`（`serve_local_api` 透传 `start_recording_bridge`）、`src/munk/adapters/local_api/app.py:74/84`（原来就有参数，我们只确认它被透传）、`src/munk/adapters/cli/serve_command.py`（`_recording_bridge_autostart()` + `disable_recording_bridge` 形参）、`src/munk/cli.py`（`munk serve --disable-recording-bridge`）、`src/munk/config/schema.py` + `resolve.py`（`recording_bridge.autostart`）
+- 症状/动机：这两件事原先都靠我们的 serve 脚本硬做（`create_local_api_app(start_recording_bridge=False)` + 替换 `_build_command`）。删 launcher 就必须给它们一个上游的家，否则官方入口又变回"起不来 / 必须装 pnpm"。
+- 改动：① 起法——`shutil_which("pnpm")` 有结果时**走上游原命令一字未改**，为空时才用 `node <fastify_cli_path>`，node 仍按上游那条 `shutil_which("node")` 从进程 PATH 找。② 自启——CLI 参数只能关（`--disable-recording-bridge`），配置 `recording_bridge.autostart` 决定默认，两边都没说 = 上游原来的 True。
+- 影响面：录屏是懒启动的（`ensure_running()` 在第一次真正录制时才 spawn），所以 `autostart: false` **不禁用录屏**，只是不让可选 sidecar 没就绪时把 serve 打死（P3 的原症状）。这台机器 profile 配置写了 `autostart: false`。另一处行为差别要记着：**不再有我们的脚本替你把 node 准备好**——`pnpm` 或 `node` 必须在**起 serve 那个进程的 PATH** 上（本机 Node 是手工放的独立副本，`.zshrc` 只覆盖交互式 shell，所以要么从已挂好 PATH 的终端起，要么把目录写进 `~/.zshenv`，见 P22 的撤销记录）。
+- 验证（本机，零模型调用、不碰 node 与设备）：`check_recording_bridge_command()` 六条形状断言（有 pnpm 走原命令 / 无 pnpm 走 node+cli / 两条尾部逐字相同 / 无 node 无 pnpm 报上游那句 / sidecar 未构建同样报错 / 话术指向 PATH）+ distribution 仍归上游；`check_recording_bridge_autostart()` 验 `serve_local_api`/`create_local_api_app` 都有这个参数、CLI 只关不开、默认值仍是上游的 True。运行侧：官方 `munk serve --port 16888` 起服务后 `pgrep` 查不到 fastify / recording-bridge 进程（autostart=false 生效），`/v1/devices` 200。
+- 换基线时的判定方法：见 P14 那条；额外 `grep -n "disable-recording-bridge" src/munk/cli.py`——若上游自己暴露了同名 CLI 开关，撤掉 `_recording_bridge_autostart` 与形参，配置键那半边可以留。
+
+### P21 Local API 加扩展点 `munk.local_api.routers`（额外路由不再需要我们的入口脚本）
+
+- 状态：已改（2026-12-18，路由在官方 serve 上真发过一次导入并落库）
+- 位置：`src/munk/adapters/local_api/app.py:41`（`include_plugin_routers()` + `LOCAL_API_ROUTER_ENTRY_POINT_GROUP`）、`app.py:147`（`create_local_api_app` 里在 UI catch-all 之前调用它）、`packages/agents/pointcheck-runner/pyproject.toml`（`[project.entry-points."munk.local_api.routers"] pointcheck_table = "pointcheck.table_import_api:build_table_import_router"`）
+- 症状/动机：`POST /v1/pointcheck/plans:import-table`（P17）原先由我们的脚本 `include_router` 挂上去，官方入口没这条。上游给 judge/runner/device/plan 等都有 entry point 组，唯独 Local API 没有挂载点，所以加一个通用扩展点，而不是把点检这条硬编码进 `create_local_api_app()` 的 import 表。
+- 改动：扫 entry point 组，逐个 `entry_point.load()()` 拿 `APIRouter` 再 `include_router`；**每个插件单独 try/except**，坏插件只让它自己那条路不通，连 `_logger.warning` 都不让它掀翻整个 app；返回挂载名字列表。入口是无参可调用对象，交出 router 即可。
+- 影响面：**顺序是有意义的那一行**——必须赶在 `build_ui_router()` 的 `/{path:path}` catch-all 之前，否则 `/v1/...` 会被前端兜底吞成 200 HTML，那条路静默哑掉。上游自带的其余 96 条路由不受影响（没有插件声明时 `include_plugin_routers` 返回空列表、行为逐字同从前）。多一个组意味着多一个可被第三方包挂路由的入口，这是刻意的通用化，不是点检专用。
+- 验证（本机，零模型调用）：`check_plugin_router_mounting()` —— entry point 可见 `pointcheck_table`、`include_plugin_routers` 在裸 `FastAPI()` 上挂出 `/v1/pointcheck/plans:import-table`、塞一个 `load()` 后抛错的假 entry point 时返回 `[]` 且 app 路由数不变、源码里调用点在 `build_ui_router(` 之前、真 app（`create_local_api_app(enable_mcp=False, start_recording_bridge=False)`）97 条路由里该路径在位且最后一条是 `/{path:path}`。运行侧：官方 serve 上 `POST /v1/pointcheck/plans:import-table` 用真表返 200 并落库 `plan_20261218100739_8d05e28f`（1 条 case，无挂载告警）。
+- 换基线时的判定方法：`grep -n "LOCAL_API_ROUTER_ENTRY_POINT_GROUP" src/munk/adapters/local_api/app.py`；若上游自己加了插件路由机制，改用官方的组名并撤掉这个函数。
+
+### P22 （**已撤销**，2026-12-18 当天加了又删）录屏 sidecar 的 node 位置进配置
+
+- 状态：**加了又撤**。代码、配置键、profile 里那行、以及 verifier 里为它加的检查都已删除；`recording_bridge` 这一节只剩 P20 的 `autostart`。号留着不复用。
+- 当时加了什么：`src/munk/config/schema.py` 的 `RecordingBridgeConfig.node_bin`、`resolve.py` 的 `resolve_recording_bridge_node_bin`、`__init__.py` 的导出、`bridge_manager.py` 的 `_dev_node_candidates()` / `_configured_node_bin()`，把 dev 分支的 node 查找做成 env `MUNK_NODE_BIN` > 配置 > PATH 三层，并把报错话术扩成"列出查过哪几处 + 该写哪个键"。当天 75 项 verifier（0 failure）+ 103 条 unittest 全绿，还用临时配置真起过一次桥。
+- 撤的原因：**这套查找是我们自己写的多余代码**。"node 装在哪"是运行环境的事实，上游已经给了标准落点——进程 PATH；我们为它再造一个私有 env 和一个私有配置键，等于让每个使用者再记一套只有本项目才懂的写法。代码越少越好，所以回到 `shutil_which("node")`（上游 `HEAD:340` 原样），代价只是"起 serve 的进程要能看到 node"这一句给使用者的话。
+- 撤完的影响面：dev 分支 = 有 pnpm 走上游原命令；无 pnpm 且 `node` 在 PATH 且 `node_modules/fastify-cli/cli.js` 在位 → `node <cli.js> start -l warn -a host -p port dist/app.js`；否则抛 `RecordingBridgeError`，原文 `missing local Node.js or pnpm executable for recording bridge; node 和 pnpm 只按起 serve 那个进程的 PATH 查找，装在外面就要先把它挂上 PATH`。这句到人眼前不用改前端：`recording_routes.py::_error_response` 把它塞进 503 的 `message`，而 `apps/web-ui` 没有 `errors.recording_bridge_unavailable` 这条 i18n，`translateErrorCode` 原样回显（`ScrcpySurface.vue` 渲染）。点检跑单行仍不依赖录屏（`services/running/**` 无 bridge 调用）。
+- 给使用者/换机器的做法（**这才是替代那三层查找的东西**）：把 node 目录放到**起 serve 那个进程**的 PATH 上。zsh 下写 `~/.zshenv` 而不是 `~/.zshrc`——实测 `.zshrc` 只在交互式 shell 生效，非交互的 `zsh -c` 读不到；`~/.zshenv` 两种 shell 都读（用 `ZDOTDIR=/tmp/zshenv_probe zsh -c 'command -v node'` 验过）。本机那一行是 `export PATH="$HOME/.local/share/node/v22.23.5/bin:$PATH"`。装完 node 后**重启 serve**（PATH 是进程起时定死的），第一次点录制会懒启动。
+- 验证（本机，零模型调用、不碰设备）：`check_recording_bridge_command()` 六条（见 P14）在 node 只来自 PATH 的前提下全绿；真起桥那次同上，`is_healthy()` True。全量：`verify_upstream_patches.py` 69 PASS / 6 INFO / 0 failure，`unittest` 103 条 OK。
+- 若以后又要机器相关的 node 落点：**先确认 PATH 这条路真的走不通**再考虑加键，且优先复用上游已有的键名风格，不要再造第三个。
 
 ## 运行期依赖（不是源码改动，但换机器必须重建）
 
@@ -289,11 +339,21 @@ git format-patch v0.34.1 -o patches/
 2. `detect.onnx`（77 MB）需构建期下载：`python packages/shared/perception-sdk-full/build_helpers.py prepare-icon-model`，落 `src/munk_perception_full/resources/models/detect/detect.onnx`（已 gitignore，`.gitignore:47`）。sha256 与 `config/build/runtime-version.json:29` 的 pin 一致（`29176508…4b24`），本机下载耗时 8m49s。**必须归到编译机下载、随离线包分发**，内网机器拿不到该域名。**这台 Mac 已补**（2026-12-08：`prepare-icon-model` 13.8s 下完，80,933,212 字节，sha256 `29176508…4b24` 与 pin 一致；`diagnose_assets()` 返回 `ok=True provider=full`，`FullPerceptionProvider` 构造 0.5s 通过——就是原先 context prepare 挂掉的那一步）。OCR 三个模型（`resources/vision-core/*.onnx`）随源码入库，无需下载。
 3. **必须按 `uv.lock` 装，不能只按 pyproject 的 `>=` 下限装。** 本次先用 pip 直接解析，66 个包漂到最新 majors，其中 `pydantic-ai-slim` 1.89.1→2.79.0 删掉了 `Agent(output_retries=...)`（三处调用点：plan/review/runner runtime），表现为 `run failed: Agent.__init__() got an unexpected keyword argument 'output_retries'`。修法是 `pip install -c <由 uv.lock 生成的 constraints> -r <已装且漂移的包清单>`，对齐后 `pip check` 干净。生成好的两份文件在 `packages/agents/pointcheck-runner/env/munk-uv-lock.constraints.txt`（200 条）和同目录 `munk-align-drifted.txt`（36 条）。
 4. 遥测默认关：`config/defaults.py:78-81` 的 `posthog_api_key=None`，门在 `telemetry/service.py:141`；不设 `MUNK_TELEMETRY_POSTHOG_API_KEY` 就不外发。
-5. 要用录屏才需要重建 sidecar 产物（不用则整段跳过，P3 的 False 会让它开机不起，但第一次点录屏仍会因缺产物报错）：`cd sidecars/recording-bridge-local && npm install --registry=https://registry.npmmirror.com`（384 包 / 46s）→ `./node_modules/.bin/tsc`（出 `dist/app.js`）→ `./node_modules/.bin/fetch-scrcpy-server 3.3.3`（出 `node_modules/@yume-chan/fetch-scrcpy-server/server.bin`，90,164 字节）。最后这步**必须显式跑**：`scrcpy_server_binary.ts` 的 `ensureServerBinary` 只做 `fs.access`，`bridge_manager.py:145` 的 pre-flight 只查文件在不在，两处都不会补下载。GitHub release asset 本机可达（302 → `release-assets.githubusercontent.com`，跟随后 206 有真字节），拿不动时才用 `MUNK_SCRCPY_SERVER_BINARY` 手动指路径（`bridge_manager.py:103-105` 与 `config.ts:26-28` 都读它）。
+5. 要用录屏才需要重建 sidecar 产物（不用则整段跳过，P3 的 False 会让它开机不起，但第一次点录屏仍会因缺产物报错）：`cd sidecars/recording-bridge-local && npm install --registry=https://registry.npmmirror.com`（384 包 / 46s）→ `./node_modules/.bin/tsc`（出 `dist/app.js`）→ `./node_modules/.bin/fetch-scrcpy-server 3.3.3`（出 `node_modules/@yume-chan/fetch-scrcpy-server/server.bin`，90,164 字节）。最后这步**必须显式跑**：`scrcpy_server_binary.ts` 的 `ensureServerBinary` 只做 `fs.access`，`bridge_manager.py:145` 的 pre-flight 只查文件在不在，两处都不会补下载。GitHub release asset 本机可达（302 → `release-assets.githubusercontent.com`，跟随后 206 有真字节），拿不动时才用 `MUNK_SCRCPY_SERVER_BINARY` 手动指路径（`bridge_manager.py:103-105` 与 `config.ts:26-28` 都读它）。**产物齐了还差 node 本身**：dev 分支起桥时 `pnpm exec` 或 `node <fastify-cli>` 都要现找可执行文件，找的是**起 serve 那个进程**的 PATH，跟登录终端那份不是一套。所以把 node 目录写进 `~/.zshenv`（`.zshrc` 只管交互式 shell，非交互 shell 读不到），或者干脆从已经能看到 node 的终端里起 serve；装 pnpm 则用不到这条。代码里没有 `MUNK_NODE_BIN`，也没有 `recording_bridge.node_bin`（都撤了，见 P22）。
+6. **profile 根的 `config/config.yaml`**（macOS `~/Library/Application Support/MunkAI/`、Windows `%LOCALAPPDATA%\MunkAI\`）里除了通道还要有这几行，都在 `local:` 下面：`runner_runtime.runtime_name: pointcheck`（P18，**少了它每行都会在准备阶段撞 `RunnerRuntimeConflictError`**）、`post_run.knowledge_post_action: false` 与 `post_run.optimize_case: false`（P19，成本开关，不写就是上游的 true）、`recording_bridge.autostart: false`（P20）、`agents.judge.tool_budget: 0`（P7）。都写在 `local:` 下面，但**这不是读取的必要条件**：`load_config_file` 读的是 `deep_merge(shared, local)` 之后的 effective 字典，实测同一份 `post_run` 写在扁平根、`shared:`、`local:` 三处都能读到 `knowledge_post_action=False`。分层的真实差别只在**同步**：`SHARED_TOP_LEVEL`（`layered.py:38-49`）不含这三个键，`sanitize_shared_for_sync` 会把它们从可同步载荷里剔掉（实测 `{"post_run": …}` → `{}`），而 P7 的 `agents` 是 shared 键、会随团队配置同步（实测原样保留）。所以"成本开关只影响这台机器"是刻意的，写在 `shared:` 下也带不走。
+7. **让 Munk 找得到 adb**：开发态布局下它读 `<repo>/android-adb/<os>/platform-tools/adb`（`src/munk/runtime_distribution/resolver.py:154-161`，`android-adb/` 在 `.gitignore:54`），且这条查找**不回退 PATH**（同文件 `_resolved_adb_path:163-167`）。正路是上游自带的取件脚本，而不是让操作者去设变量——`MUNK_ADB_PATH` 是 `munk/paths.py:48-52` 的 `export_adb_env()` 在进程内写给 `munk_device_android/discovery.py:96-101`（进而交给 adbutils）的**交接位**，`adapters/shared/device_queries.py:35/50` 每次列设备前都会先写它，上游 `packages/devices/device-runtime-android/tests/` 两条用例也钉着它；不是我们加的，也不该由人手抄一遍。**"让它自己下载"本来就是上游的做法，只是发生在准备阶段而不是起服务时**：官方源码路径 `python3 scripts/bootstrap_standalone_dev.py --force`（`README.md:62-71`）第 186 行调 `copy_adb_sidecar`，其 `destination_root` 写死就是 `project_root / "android-adb"`（`build_env_android.py:195-200`）；官方发布包路径（`install.sh` / `install.ps1`）在打包时用同一个函数把 platform-tools 塞进 `sidecars/android-adb/platform-tools`（`scripts/runtime_release/assembly.py:277`），运行期走分发布局那条（`resolver.py:149-151`）。我们因为跳过了 uv/pnpm 那套 bootstrap 直接 venv 直跑，才只跑取件这一小段——它是上面两处下载逻辑的独立入口。取件命令（本机 2026-12-18 实测跑通，零模型 token，约 15 MB，`dl.google.com` 这台机器 HEAD 200）：
 
-## 上游缺陷（不改上游，由我们的 launcher 兜住）
+   ```bash
+   .venv/bin/python scripts/device/download_android_platform_tools.py \
+     --version-config config/build/runtime-version.json --destination-root android-adb
+   ```
 
-以下八条都是 2026-12-06/07/08/17 真机跑 `run case`、`run plan` 与挂我们自己的 runtime 时实测出来的。U1 已改为上游根治（见 P6），U6 已改为上游根治（见 P15），U2/U3 由 `packages/agents/pointcheck-runner/scripts/run_case.py` 与 `packages/agents/pointcheck-runner/src/pointcheck/backend.py` 承担。U10 是代码层定位、并用 12-18 那发真整表的产物确认过报告形状，未修（修法在"改上游透传"与"绕过 importer"之间待定）。
+   读 `config/build/runtime-version.json` 里钉的 `android_platform_tools`（37.0.0，三平台各带 sha256），下载→校验→解压到 `<destination-root>/<os>/platform-tools/`，再写 `.munk-android-platform-tools-version` 标记（`build_env_android.py:151-169`）；装完官方 `munk serve` 裸跑就能列出设备，变量和软链都不需要。**这两个参数是必须的**：脚本自己的默认路径是坏的——`ROOT_DIR = Path(__file__).resolve().parents[1]`（`scripts/device/download_android_platform_tools.py:8`）在 `scripts/device/` 下算出来的是 `<repo>/scripts`，于是默认 `--version-config` 指向不存在的 `scripts/config/build/runtime-version.json`、默认 `--destination-root` 解压到 `scripts/android-adb`。同目录的 `check_ios_wda_signing.py:15`、`install_wda_shared.py:22` 是同一个写法（`scripts/` 根下那批脚本这样算是对的，挪进子目录后没人跟）。我们不改上游，用命令行参数绕开。**软链不作为方案**（本机 12-18 已把指向 SDK 的软链删掉，改成脚本装出的 37.0.0）：它是机器本地的产物，换台机器（尤其 Windows）就得重来，而它绕开的正是上游自己的版本钉。只剩最后一条兜底——网络取不到件时，手设一次**用户级**环境变量（macOS/Linux 写 `~/.zshenv`，Windows `[Environment]::SetEnvironmentVariable(...,"User")`），设完要重启 Local API 进程。一处都不给时 android 落在 `/v1/devices` 的 `data.discovery_failures` 里（P9 之后不再连坐整片列表），`munk doctor --fix` 也不会补：它的 `_apply_fixes` 只装 Playwright Chromium（`src/munk/services/doctor_service.py:51-55`），adb 那行是 `if not adb.exists(): missing.append(...)`，**只报不修**。
+   我们的执行链用 PATH 上的 `adb`（`packages/agents/pointcheck-runner/src/pointcheck/backend.py:68`），本机是 SDK 的 36.0.2，和仓内 37.0.0 不同版；12-18 实测两个客户端交替 `adb devices` 都不报 `server version ... killing`，共用同一个 server（pid 56283，SDK 那份启的），所以不额外为此加代码。
+
+## 上游缺陷（没改上游的，由我们的执行链或运行期配置兜住）
+
+以下十条（U1–U10）都是 2026-12-06/07/08/09/10/17/18 真机跑 `run case`、`run plan` 与挂我们自己的 runtime 时实测出来的。U1 已改为上游根治（见 P6），U6 已改为上游根治（见 P15），U2/U3 由 `packages/agents/pointcheck-runner/scripts/run_case.py` 与 `packages/agents/pointcheck-runner/src/pointcheck/backend.py` 承担。U10 是代码层定位、并用 12-18 那发真整表的产物确认过报告形状，未修（修法在"改上游透传"与"绕过 importer"之间待定）。**（2026-12-18 订正标题）**：这一节过去叫"由我们的 launcher 兜住"，serve 脚本删掉后兜的位置变了——U8/U9 落到 `local.post_run.*`（P19）与官方 `munk serve` 自己设的 `MUNK_HOME`（见下面的 U9），U1 落到 P6，都不再是 monkeypatch。
 
 ### U1 `case.budget` 没有任何执行消费者
 
@@ -367,19 +427,19 @@ git format-patch v0.34.1 -o patches/
 - 更糟的是它**产出的结论是错的**：`events/000148_llm_response.json` 里那张候选卡片把失败归因成"iOS device bridge build output missing / Device discovery repeatedly fails for 'ios' runtime"，workaround 写的是"跑 Android 用例前先补齐包括 ios-device-bridge 在内的所有 sidecar 构建"。它把 **P9 那条例行 warning 当成了因果**，而真实原因是设备侧 dump 永不 idle。也就是说 post action 不只是烧 token，还会把噪声写成看起来可信的知识——这类内容一旦进卡片，会污染 plan 侧的知识召回。
 - 原因：`build_default_app_knowledge_embedding_service()`（`packages/shared/agent-base/src/munk/app_knowledge/build_service.py:153-159`）在 LLM 工具循环**之后**才校验模型目录。`nomic-embed-text-v1.5/onnx/model_int8.onnx` 是随发行包落位的资产（`packages/shared/knowledge-runtime-local/src/munk_knowledge_local/constants.py:16-22` 指向包内 `resources/`，该目录在源码树里根本不存在），editable 安装拿不到，`uv.lock` 也不会带。
 - 影响我们：每行只要不 passed 就多烧约 **18k–33k**（两次实测，取决于它在哪一步崩），而且失败信息和点检毫无关系，页面上像"run 失败了"。
-- 修法待定（两条都尚未实施）：① 补 embedding 模型——`config/build/runtime-version.json` 其实已经 pin 了：`knowledge_embed_model.url = https://downloads.munk.sh/models/embed/nomic-embed-text-v1.5.zip`、sha256 `81140ed3f09ac4fbef9f9f4f473cfca78e29f6fb335d6f9a85762c312f2698c4`、95,092,974 字节，本机 HEAD 200 可达。但 `build_helpers.py` 只有 `prepare-icon-model` 一个子命令，没有 embed 版，要手工下载解压到 `packages/shared/knowledge-runtime-local/src/munk_knowledge_local/resources/models/nomic-embed-text-v1.5/`，落位文件名是 `onnx/model_int8.onnx`（`constants.py:9-11`）。② 在 serve launcher 里把 `should_trigger_knowledge_post_action` 包一层"模型目录不存在就跳过"（与 P3 的挂载同类，上游 0 行改动）。
+- 修法待定（**这条已过时，见下面"结论"与 P11/P19**）：两条当时都尚未实施——① 补 embedding 模型——`config/build/runtime-version.json` 其实已经 pin 了：`knowledge_embed_model.url = https://downloads.munk.sh/models/embed/nomic-embed-text-v1.5.zip`、sha256 `81140ed3f09ac4fbef9f9f4f473cfca78e29f6fb335d6f9a85762c312f2698c4`、95,092,974 字节，本机 HEAD 200 可达。但 `build_helpers.py` 只有 `prepare-icon-model` 一个子命令，没有 embed 版，要手工下载解压到 `packages/shared/knowledge-runtime-local/src/munk_knowledge_local/resources/models/nomic-embed-text-v1.5/`，落位文件名是 `onnx/model_int8.onnx`（`constants.py:9-11`）。② 把触发开关做进配置（**当初写的是"在 serve launcher 里包一层"，实际先落 launcher、2026-12-18 收进上游 `local.post_run.knowledge_post_action`**）。
 - **补模型不等于省这 18k**：那 18,189 input 花在请求侧，崩点在请求之后。补上以后 post action 会真的跑完并写出卡片，token 只会 ≥18k。
 - **但这套能力要留，不关**（2026-12-08 复核，纠正本条早先"对我们的流程没用"的说法）：知识是上游闭环的读侧，接入点比先前写的多——`packages/agents/plan-agent-runtime-local/src/munk_plan_local/prompt_builders.py:86` 把 `build_plan_knowledge_recall_section` 拼进 plan prompt；`src/munk/services/planning/runtime_host.py:114-127` 给 plan 挂 `build_app_knowledge_tools`；卡片还有独立的 review/approval 流水（`src/munk/services/knowledge/card_service.py`、`approval_service.py`）和整页 UI（`AppKnowledgePage`）。
 - **而且读侧同样吃这个模型，没有中间态**：`src/munk/services/knowledge/loader.py:23-33` 只在**零卡片**时走 document-backed（不需要 embedding）；一旦 post action 写出过卡片，就走 `build_runtime_backed_knowledge_provider` → `create_knowledge_runtime` → `packages/shared/agent-base/src/munk/app_knowledge/index_sync_service.py:24` 必须建 embedding service。所以要保留闭环就必须补模型，"先跑起来以后再说"会把自己卡在读写都不可用的中间状态。
-- 结论（**2026-12-09 改了**）：原先写的是"采纳修法 ①，② 只在额度吃紧时临时用"。实际先落的是 **修法 ②**，见 P11（serve launcher 里把触发函数换成恒 False，`MUNK_KNOWLEDGE_POST_ACTION=1` 一键恢复）。随之 **修法 ① 挂起**：卡片保持 0 张，读侧一直走 document-backed，那个 91 MB 的 embedding 模型现在不需要下。**能力没删**——`card_service.py` / `approval_service.py` / `AppKnowledgePage` / plan 召回全部还在，只是自动写卡这条路暂时停摆；要真正用上闭环时先补模型再打开开关。
+- 结论（**2026-12-09 改了**）：原先写的是"采纳修法 ①，② 只在额度吃紧时临时用"。实际先落的是 **修法 ②**，见 P11（当时在 serve 脚本里把触发函数换成恒 False，`MUNK_KNOWLEDGE_POST_ACTION=1` 一键恢复）。随之 **修法 ① 挂起**：卡片保持 0 张，读侧一直走 document-backed，那个 91 MB 的 embedding 模型现在不需要下。**能力没删**——`card_service.py` / `approval_service.py` / `AppKnowledgePage` / plan 召回全部还在，只是自动写卡这条路暂时停摆；要真正用上闭环时先补模型再打开开关。**（2026-12-18）**：那条 env 变量随 serve 脚本一起没了，恢复这条路现在是 `local.post_run.knowledge_post_action: true`（P19）。
 
 ### U9 API 派生的子操作走 CLI 子进程，落到的存储根和父进程不是同一个（每条失败行都会挂一条红的 optimize_case）
 
 - 实测（2026-12-09 17:33，模拟器跑 003 失败后自动追加的 `op_20261209093309_f2009427`）：1.2 s 收口 `status=failed`，产物只有一个 `launcher.log`，里面是 `RequirementPlan not found: /Users/xiaoyh/Desktop/munk-ai-full/.munk/assets/plans/android-settings/plan_20261208075720_a6f57d2b.json`。这个 plan **存在**，只是在另一棵树里：`/Users/xiaoyh/Library/Application Support/MunkAI/assets/plans/android-settings/plan_20261208075720_a6f57d2b.json`。**2026-12-10 10:22:42 的 006 又原样复现一次**（`op_20261210022242_81e1b5c6`，1.6 s，同一句话、同一个不存在的路径），说明它不是偶发。
-- 原因（三层，都核实过）：① 子操作是**子进程**，`services/operations/launcher.py:41-51` 用 `os.environ.copy()` + `cwd=Path.cwd()` 起 CLI，只往里塞 `OPERATION_ID`/`OPERATION_DB`，**不塞父进程实际在用的 home**。② 父进程（我们的 `serve_munk_api.py` → local API）用的是 profile 根：`src/munk/user_data.py:13` 直接 `default_profile_home()`，即 `~/Library/Application Support/MunkAI`。③ 子进程走 CLI 入口 `src/munk/cli.py:53` 的 `apply_default_home(StorageMode.WORKSPACE, workspace_root=Path.cwd())` → `<repo>/.munk`。`storage_mode.py:60-67` 只在 `MUNK_HOME` **没设**时才按 mode 取默认并写回环境，而我们的 launcher 从来不设它（`munk serve` 会设，见 `adapters/cli/serve_command.py:77`，我们绕过了那条命令）。
-- 上游自己的不一致：`munk serve` 用 PROFILE，`munk <其它命令>` 用 WORKSPACE，子进程却总是走 WORKSPACE 那条入口——所以从 API 触发的任何"另起进程"的子操作都会掉到 `<repo>/.munk`，和 API 看得见的那棵树脱节。
-- 影响我们：每条 verdict≠passed 的行都会在子操作列表里挂一条**与点检无关的红色 `optimize_case`**（P11 只封了 post action，没动 optimize），失败原因还是"plan 不存在"这种误导信息。0 token，但污染时间线和页面。plan 侧那棵树本身没坏。
-- 修法（**2026-12-10 已落，见 P12**）：两条一起做完了——① `serve_munk_api.py` 里把 `MUNK_HOME` 钉成 profile 根（根因，无条件生效），② optimize 触发默认封住，设 `MUNK_OPTIMIZE_POST_ACTION=1` 才开回来。用户 2026-12-10 的要求原话是"加个开关，现在先关掉，等之后 AI 通道稳定了再打开"。开回来之后 `--assets-root` 的 fallback 会指向 `<Munk AI home>/assets`（`cli.py` 选项帮助里写明了这条 fallback），plan 找得到，**也就是真会开始按每条失败行烧一发请求**。注意**上游没有布尔开关**：`OptimizeCasePolicy.should_trigger`（`services/optimization/policy.py:14-29`）只看 judge 给的 `needs_optimization`、`attempt_count>1` 和几个 signal，而 judge 只要认为该优化就会把 `needs_optimization` 置真（10:22 那发 006 的 `judge_result.json` 就是 `needs_optimization=true`），所以只能在我们这侧封。
+- 原因（三层，都核实过；**下面 ② 那句是当时的形态，serve 脚本已删**）：① 子操作是**子进程**，`services/operations/launcher.py:41-51` 用 `os.environ.copy()` + `cwd=Path.cwd()` 起 CLI，只往里塞 `OPERATION_ID`/`OPERATION_DB`，**不塞父进程实际在用的 home**。② 父进程（当时是我们自己的 serve 脚本 → local API）用的是 profile 根：`src/munk/user_data.py:13` 直接 `default_profile_home()`，即 `~/Library/Application Support/MunkAI`。③ 子进程走 CLI 入口 `src/munk/cli.py:53` 的 `apply_default_home(StorageMode.WORKSPACE, workspace_root=Path.cwd())` → `<repo>/.munk`。`storage_mode.py:59-72` 只在 `MUNK_HOME` **没设**时才按 mode 取默认并写回环境，而我们的脚本从来不设它（`munk serve` 会设，见 `adapters/cli/serve_command.py:88`，我们当时绕过了那条命令）。
+- 上游自己的不一致：`munk serve` 用 PROFILE，`munk <其它命令>` 用 WORKSPACE，子进程却总是走 WORKSPACE 那条入口。所以这条缺陷的触发条件是"父进程不是 `munk serve`"——用官方命令起服务时 `MUNK_HOME` 已被写进环境，子进程 `os.environ.copy()` 直接继承，两棵树自然一致（这一点由 `check_child_operation_home()` 零 token 验过）；用库形态 `create_local_api_app()` 或任何别的入口起进程时它照旧成立。
+- 影响我们：在**当时的形态下**每条 verdict≠passed 的行都会在子操作列表里挂一条**与点检无关的红色 `optimize_case`**（P11 只封了 post action，没动 optimize），失败原因还是"plan 不存在"这种误导信息。0 token，但污染时间线和页面。plan 侧那棵树本身没坏。
+- 修法（**2026-12-10 已落，见 P12；2026-12-18 换了落点**）：两条都做过——① 过去在我们的 serve 脚本里把 `MUNK_HOME` 钉成 profile 根（根因，无条件生效），现在这条**由官方 `munk serve` 自己提供**（`adapters/cli/serve_command.py:88` 的 `apply_default_home(StorageMode.PROFILE)` 写环境变量，子进程 `os.environ.copy()` 就带上），脚本已删；② optimize 触发默认封住，过去要设 `MUNK_OPTIMIZE_POST_ACTION=1` 才开回来，现在写 `local.post_run.optimize_case: true`（P19）。用户 2026-12-10 的要求原话是"加个开关，现在先关掉，等之后 AI 通道稳定了再打开"。开回来之后 `--assets-root` 的 fallback 会指向 `<Munk AI home>/assets`（`cli.py` 选项帮助里写明了这条 fallback），plan 找得到，**也就是真会开始按每条失败行烧一发请求**。注意**上游没有布尔开关**：`OptimizeCasePolicy.should_trigger`（`services/optimization/policy.py:14-29`）只看 judge 给的 `needs_optimization`、`attempt_count>1` 和几个 signal，而 judge 只要认为该优化就会把 `needs_optimization` 置真（10:22 那发 006 的 `judge_result.json` 就是 `needs_optimization=true`），所以开关只能加在我们侧（现在加在上游的配置层，P19）。
 - 顺带记下同一个请求里的另一个上游毛病：子操作 `request_json` 的 `case_title` 填的是 judge 那句 summary（"The test passed based on verifying…"）而不是用例标题，说明 optimize 侧取错了字段。不影响本次失败（它死在读 plan 之前）。
 
 ### U10 `/v1/plans:import` 把验收标准整条链路丢了 → 导入器产的 plan 报告永远缺覆盖率那一节
@@ -389,7 +449,7 @@ git format-patch v0.34.1 -o patches/
 - 对照：plan-agent 那条路是全的（`plan-agent-runtime-local/service.py:218` 会把 `acceptance_criteria` 抄回 plan），所以这不是"上游没这个功能"，是**导入接口这条入口没接**。
 - 我们能用的、不改代码的那一半：`is_core_case` 有正规外部来源——`plan_execution_service.py:254` 每次跑 plan 前都会用 `CoreCaseRegistry.apply_to_cases()` 覆盖它，读的是 `<assets_root>/apps/<app_id>/core_cases.yaml`（`planning/storage.py:25-55`，形状 `cases: [{case_id: "004"}, …]`）。⚠️ 它是**以文件为准的双向覆盖**：文件里没列的行会被强制降级成非核心，所以要么把该算核心的行都写进去，要么别写。
 - **真数据已确认（2026-12-18 那发 5 行整表）**：`report.json` 实测 `acceptance_criteria=[]`、`acceptance_criteria_coverage=[]`、`metadata={}`（所以也没有 `uncovered_acceptance_criteria_indices`）、`core_case_summary="No core cases were marked in this plan."`、5 条 `case_reports` 的 `acceptance_criteria_texts` 全空。另外补一条读产物才知道的：`report.json` 里**没有 token 汇总**，聚合 `token_usage` 在 `plan_execution.json` 顶层（那发是 22,191 / 12 请求）。
-- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 P18；P16 被 web-ui 入口收敛占号、P17 被点检表导入占号），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
+- 我们没做的：`acceptance_criteria` 这一节要么改上游（在 import 里透传两个字段，一条小 patch，候选 **P23**；P16 被 web-ui 入口收敛占号、P17 被点检表导入占号、P18–P21 被拆 launcher 那四条占号、P22 已撤销但号留着不复用），要么绕过接口直接 `PlanStore.save`（冒烟 plan 就是这么写的）。报告形状已由 12-18 那发确认就是缺这两节，**但补不补等用户定**——它只影响报告的完整度，不影响判定。
 
 ## 我们的代码在仓库里的位置（2026-12-07 迁入）
 
@@ -398,13 +458,13 @@ git format-patch v0.34.1 -o patches/
 
 ```
 packages/agents/pointcheck-runner/
-├── pyproject.toml          name = munk-pointcheck-runner；有意不声明 runner entry point
+├── pyproject.toml          name = munk-pointcheck-runner；正式登记两个 entry point（munk.runner.runtimes=pointcheck、munk.local_api.routers=pointcheck_table，见 P18/P21）
 ├── README.md               怎么起、怎么测、表怎么填、哪些不进版本库
 ├── PLAN.md / ENVIRONMENT.md
 ├── src/pointcheck/         model table plan ui check runner backend provider report cli
 │                           + munk_backend munk_runtime + fixtures/
-├── tests/test_offline.py   74 条离线回归（含 MunkArtifactShapeTests）
-├── scripts/                _bootstrap.py（仓库根与 sys.path 的唯一来源）+ 7 个入口脚本
+├── tests/test_offline.py   103 条离线回归（含 MunkArtifactShapeTests）
+├── scripts/                _bootstrap.py（仓库根与 sys.path 的唯一来源）+ 6 个入口脚本 + setup/check_env 两对
 ├── env/                    uv.lock 生成的 constraints 与对齐清单（换机器重建用）
 ├── tables/                 模板与自造样例，不含真实点检表
 └── fixtures/munk_smoke/    M0 阶段的 app/case request yaml
@@ -413,12 +473,12 @@ packages/agents/pointcheck-runner/
 三条必须知道的约定：
 
 - **包名以 `munk-` 开头是有意的**：`scripts/setup.{ps1,sh}` 按 `pyproject.toml` 里 `^name = "munk` 扫描本地包，这样它会被同一条 `pip install -e` 带上，不需要改脚本。
-- **运行期靠 sys.path，不靠装包**：`scripts/_bootstrap.py` 把仓库 `src`、每个 `packages/*/*/src` 和本包的 `src` 塞进去，仓库根按"往上找同时有 `src/munk` 与 `packages` 的目录"确定，不写死层级。
-- **产物一律落 `.munk/pointcheck/`**（日志、截图、诊断）：上游 `.gitignore:42` 已忽略 `.munk/`，所以没有为它改 gitignore。注意 API 进程自己的 run 产物落在 `%LOCALAPPDATA%\MunkAI\runs\`（它的工作根目录，不在仓库里）。
+- **装包与 sys.path 两条路现在都在用，但分工不同**：官方 `munk serve` 那条路**只认装包登记的 entry point 元数据**（P18 的 runner、P21 的路由都靠它，`importlib.metadata.entry_points` 不看 sys.path），所以改过 `pyproject.toml` 必须重装一次本包才生效；`scripts/_bootstrap.py` 把仓库 `src`、每个 `packages/*/*/src` 和本包的 `src` 塞进 sys.path，服务的是我们自己的命令行脚本，仓库根按"往上找同时有 `src/munk` 与 `packages` 的目录"确定，不写死层级。
+- **产物一律落 `.munk/pointcheck/`**（日志、截图、诊断）：上游 `.gitignore:42` 已忽略 `.munk/`，所以没有为它改 gitignore。注意 serve 进程自己的 run 产物落在 profile 根的 `runs/`（macOS `~/Library/Application Support/MunkAI/runs/`、Windows `%LOCALAPPDATA%\MunkAI\runs\`，官方 `munk serve` 把 `MUNK_HOME` 钉在 profile 根，见 U9），不在仓库里。
 
-## 我们的 runner 挂载与证据契约（上游 0 行改动）
+## 我们的 runner 挂载与证据契约
 
-- 挂载：Munk 查执行器走 `resolve_runner_runtime_factory()`，它调的是**模块全局**的 `list_runner_runtime_factories()`（`packages/agents/runner-agent-api/src/munk/running/runtime.py`），而 `src/munk/services/running/service.py:177` 调 `create_runner_runtime()` 时不传 `runtime_name`。所以 launcher 里替换那个模块属性即可（`packages/agents/pointcheck-runner/scripts/serve_munk_api.py:register_runner_runtime`），既不碰上游，也不会像 P2 那样撞"两个 factory 并存"的冲突。`importlib.metadata.entry_points` 只认装包时登记的元数据，我们 sys.path 引导进来的包不会自己出现。
+- 挂载（**2026-12-18 改了落点，见 P18**）：`pyproject.toml` 里声明 `munk.runner.runtimes` 的 `pointcheck`，Munk 查执行器走 `resolve_runner_runtime_factory(runtime_name)`；`src/munk/services/running/service.py` 过去调 `create_runner_runtime()` 不传名字，两个 runtime 并存时直接抛 `RunnerRuntimeConflictError`——P18 让上游把 `local.runner_runtime.runtime_name` 传下去，于是官方 `munk serve` 起服务就选到我们的 runtime。以前这条路是靠 serve 脚本在运行时替换模块全局 `list_runner_runtime_factories`（脚本已删，`verify_upstream_patches.py` 现在验的是 entry point + 配置 + AST 钉住的调用侧参数，不再 monkeypatch）。
 - 命名空间包：`sys.path` 必须是**字符串**条目。`src/munk/__init__.py` 用 `pkgutil.extend_path`，塞 `Path` 对象会让 `munk.running` 找不到（本机踩过）。
 - 证据契约（真机实测，形状错了 judge 就当没有）：
   - `decision_trace.jsonl` 按行切证据、只取最后 20 行、每行必须是完整 JSON（`evidence_builder_support.py:78-91`）；行内 `result_summary` 才是给 judge 读的那句话，判定类记录要放最后。
@@ -433,7 +493,7 @@ packages/agents/pointcheck-runner/
 ## 环境前置条件
 
 已在仓库内（2026-12-07 随点检包入库）：`packages/agents/pointcheck-runner/ENVIRONMENT.md` 是分级前置条件表，`packages/agents/pointcheck-runner/scripts/check_env.{ps1,sh}` 只读自检，`packages/agents/pointcheck-runner/scripts/setup.{ps1,sh}` 建 venv（默认落在仓库根的 `.venv`）并按扫描结果 `pip install -e` 全部本地包。换基线或换机器时以这三样为准，不要把某台机器已装的东西当前提。
-扫描器只认 `pyproject.toml` 里 `^name = "munk`，我们的包名 `munk-pointcheck-runner` 因此会被自动带上；反过来，**根 `pyproject.toml` 的 dependencies 里没有我们**——那条列表是面向最终用户的 standalone runtime 安装路径（装到 site-packages 后由 entry point 发现），和我们的 sys.path 引导是两条路，加进去只会在装包机上 404。
+扫描器只认 `pyproject.toml` 里 `^name = "munk`，我们的包名 `munk-pointcheck-runner` 因此会被同一条 `setup` 脚本以 editable 方式装进 `.venv`——P18/P21 的 entry point 就是靠这次安装登记的元数据被官方 `munk serve` 看见的。反过来，**根 `pyproject.toml` 的 dependencies 里没有我们**——那条列表是面向最终用户的 standalone runtime 安装路径（从 PyPI 装到 site-packages），我们不在 PyPI 上，加进去只会在装包机上 404。
 
 ## 已知不需要改的部分
 

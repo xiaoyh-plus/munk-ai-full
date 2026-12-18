@@ -28,15 +28,18 @@ $env:PYTHONIOENCODING = "utf-8"
 ```bash
 source .venv/bin/activate                       # 激活后 python 就是仓库 .venv 的
 export PYTHONIOENCODING=utf-8                   # 非必需（mac 终端是 UTF-8），带着图个一致
-export MUNK_ADB_PATH="$HOME/Library/Android/sdk/platform-tools/adb"
-python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
+munk serve --port 16888                         # 官方入口，我们的东西靠 entry point + 配置挂上去（P18–P21）
 curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application/json' \
   -d '{"app_id":"android-settings","plan_id":"<A2 打印的>","case_id":"004","package":"com.android.settings"}'
 ```
 
 两个只有 Mac 才有的差别：① profile 根是 `~/Library/Application Support/MunkAI/`（config、plans、runs 都在那，不在仓库里）；
-② `serve_munk_api.py` 的启动横幅在重定向到文件时看不到——stdout 是块缓冲，不是补丁没挂上，用 `/v1/devices` 返 200 + `git status` 干净来判活。
-`MUNK_ADB_PATH` **在 macOS 上同样要设**：开发态布局找的是 `android-adb/macos/platform-tools/adb`（`src/munk/runtime_distribution/resolver.py:157`），仓里没带这份工具，不设它自己的设备发现照旧报错。本机实值是 `export MUNK_ADB_PATH="$HOME/Library/Android/sdk/platform-tools/adb"`（Android Studio 那份）。我们执行链的走位用 PATH 上的 adb，不设也能跑——那是另一回事，见下面"为什么要设"。
+② `munk serve` 除了往终端写，还把日志落到 `<profile>/logs/serve.log`（`adapters/cli/serve_command.py:89`）；
+本机实测把 stdout 重定向到文件时启动那几行是块缓冲的、看不到，判活请用 `/v1/devices` 返 200。
+adb 不设环境变量、也不建软链：上游开发态布局找的是 `android-adb/macos/platform-tools/adb`（`src/munk/runtime_distribution/resolver.py:154-161`），
+本机走上游自带的取件脚本装出这一份（37.0.0，见下面"adb 是每台机器准备一次"）；换机器同一句命令即可，`MUNK_ADB_PATH` 只在取不到件时兜底。
+不给时 `/v1/devices` 里 android 会落在 `discovery_failures`（P9 之后不会再把整片列表打死）；
+上游那条查找**不回退 PATH**，所以我们的执行链（走 PATH 上的 `adb`）不受这条影响——详见下面"adb 是每台机器准备一次"。
 
 ### 交接五条（换电脑 / 新会话接手时，先读这段）
 
@@ -49,13 +52,19 @@ curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application
    （`op_20261218051341_5ae2fdda`：5 行全执行，3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒**）。
    Run Case 由 P9 接口侧根治能点；单行入口 `POST /v1/run/case`（A4）仍然保留，用来定位单行问题。
 2. **读的三份，按顺序**：本节（三条路和全部命令）→ 同目录 `ENVIRONMENT.md` 的"换机器时的已知约束"和"换机器后能不能接着做"
-   → 仓库根 `LOCAL_PATCHES.md`（P1–P17 补丁、U1–U10 缺陷，每条带 file:line 证据）。
+   → 仓库根 `LOCAL_PATCHES.md`（P1–P21 补丁、U1–U10 缺陷，每条带 file:line 证据；P22 当天撤销，记录仍在）。
    **别把某台机器"已经装好了"当前提**，一切以 `check_env.ps1`（macOS/Linux 用 `check_env.sh`）的自检结果为准。
 3. **不在仓里、必须问人的三样**：① 模型通道（实测可用的是 `qwen3-vl-plus`，走 OpenAI 兼容地址、
    以 `/compatible-mode/v1` 结尾；具体 host 和 key 属于账号，不进仓也不进日志）；② 新机器要把自己的公钥
-   重新加到 GitHub 才推得动；③ Munk profile 根的 `config/config.yaml` 里 `local.agents.judge.tool_budget: 0`
-   （Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Support/MunkAI/`）是**为省额度设的，不是选定的默认值**，
-   正式用要回上游的 2；12-17 的实测代价是"judge 不再补读屏"，短行未见质量损失，复杂行仍未测（P7）。
+   重新加到 GitHub 才推得动；③ Munk profile 根的 `config/config.yaml`（Windows `%LOCALAPPDATA%\MunkAI\`、
+   macOS `~/Library/Application Support/MunkAI/`）里那几行运行期配置：`local.runner_runtime.runtime_name: pointcheck`
+   （不写就撞 P18 的 runtime 冲突）、`local.post_run.*: false`（成本开关）、`local.recording_bridge.autostart: false`（P20）、
+   外加 `local.agents.judge.tool_budget: 0` —— 这条是**为省额度设的，不是选定的默认值**，正式用要回上游的 2；
+   12-17 的实测代价是"judge 不再补读屏"，短行未见质量损失，复杂行仍未测（P7）。
+   **录屏不靠配置键找 node**：`pnpm`/`node` 只按**起 serve 那个进程**的 PATH 找（P14/P20；为它加过配置键的 P22 已撤销），
+   所以用录屏的机器要把 node 目录写进 `~/.zshenv`（zsh 的非交互 shell 读不到 `~/.zshrc`），或者从已经能看到 node 的终端里起 serve。
+   **这份配置不在仓里，新机器上空有代码也起不来**；`android-adb/<os>/platform-tools`（找 adb）和
+   `apps/web-ui/dist`、`sidecars/*/node_modules`（页面与录屏）同样要各机器自己建一次。
 4. **他定过、不要自己改主意的规矩**：**用法是"一张表跑完看报告"（2026-12-17 明确）**，但第一次整表跑要先用可跑子集，且知道行数直接乘额度；落点是 WLAN 屏的行不走公网通道；
    判定严格按表里原文，对不上先改那一行而不是改代码；最终结论归 Munk 的 judge，**但本地断言的文字会进 judge 的 prompt，所以它的措辞必须自洽**（见顶部判定归属）；
    **不许为了省 token 做降级或多余操作**；任何上游改动都要登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
@@ -93,36 +102,86 @@ cd apps\web-ui ; npm install ; $env:VITE_MUNK_UI_ENTRIES = "pointcheck" ; npm ru
 ### A. 主路径：走 Munk 自己的 web-ui（交付要演示的就是这条）
 
 ```powershell
-# A1. 起 Munk 的 Local API + web-ui，并把我们的执行器挂上（上游 0 行改动）
+# A1. 起 Munk 的 Local API + web-ui。我们的东西全靠 entry point + 配置挂上去，起服务不再需要第二个入口
 $env:PYTHONIOENCODING = "utf-8"
-$env:MUNK_ADB_PATH = (cmd /c where adb).Split("`n")[0]   # 见下面"为什么要设这个"
-python packages/agents/pointcheck-runner/scripts/serve_munk_api.py --port 16888
+munk serve --port 16888
 ```
 
-**为什么要设 `MUNK_ADB_PATH`**：Munk 自己的设备发现读的是 `resolve_runtime_layout().adb_path`，开发态布局下它
-指向仓库内 `android-adb/<os>/platform-tools/adb`（我们没带这份平台工具，`src/munk/runtime_distribution/resolver.py:157`）。
-不设的话 `/v1/devices?platform=android` 直接 500（Windows 上实测是 `[WinError 2] 系统找不到指定的文件`；macOS 上同理找不到那条 adb 路径，本机没有单独复现这次失败，起服务时一直是带着 `MUNK_ADB_PATH` 起的）。
-注意这只影响**它**的设备列表——我们执行链的走位用的是 PATH 上的 adb，不设也能跑。
-本机 macOS 的取值是 `export MUNK_ADB_PATH="$HOME/Library/Android/sdk/platform-tools/adb"`（Android Studio 那份 SDK），
-用模拟器时它同样出现在 `/v1/devices` 里（`emulator-5554`）。
+**adb 是每台机器准备一次，不在这里配，也不靠环境变量**（下面这段就是那"一次"的内容）：Munk 自己的设备发现走
+`resolve_runtime_layout().adb_path`，开发态布局下它指向仓库内 `android-adb/<os>/platform-tools/adb`，
+而 `_resolved_adb_path`（`src/munk/runtime_distribution/resolver.py:163-167`）**不回退 PATH**——所以"把 platform-tools 挂上 PATH"
+只喂到我们的执行链（`pointcheck/backend.py:68` 默认调 `adb`），喂不到它的设备列表。
+`MUNK_ADB_PATH` 是上游自己进程内的交接位（`munk/paths.py:48-52` 的 `export_adb_env()` 写、`munk_device_android/discovery.py:96-101` 读，
+`adapters/shared/device_queries.py:35/50` 每次列设备前都会先写它，上游测试也钉着），**不是留给人手设的入口**，更不是我们加的——所以没有"删掉"这一说。
+上游给的正路是自己把 platform-tools 下载到那个布局位置上（本机 12-18 实测跑通，零模型 token，约 15 MB，`dl.google.com` 可达）：
 
-启动日志里必须有这两行，否则挂载没生效：`sys.path entries added: N (repo=…munk-ai-full)` 和
-`MUNK_RUNNER=pointcheck：执行器=pointcheck（官方 local 本次不暴露）`。想整份退回官方执行器做对照，
-在起服务之前 `$env:MUNK_RUNNER = "local"`。想省掉我们规划那一发，起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`。
-
-下面三行是**成本开关**的当前状态（默认全关，见 `LOCAL_PATCHES.md` 的 P11/P12），起服务时都会打出来：
-
-```
-已关闭：非 passed 行不再自动追加 knowledge_post_action 子操作
-子操作根目录已对齐：MUNK_HOME=…（父进程本来就用这一根）
-已关闭：judge 建议优化也不再自动追加 optimize_case 子操作
+```bash
+.venv/bin/python scripts/device/download_android_platform_tools.py \
+  --version-config config/build/runtime-version.json --destination-root android-adb
 ```
 
-- `$env:MUNK_KNOWLEDGE_POST_ACTION = "1"` 开回"失败行自动长知识卡片"。**开之前**要先补 `nomic-embed-text-v1.5`
+**后面这两个参数不能省**：脚本自己的 `ROOT_DIR = parents[1]` 从 `scripts/device/` 算出来的是 `<repo>/scripts`，
+默认 `--version-config` 指向不存在的文件、默认 `--destination-root` 解压到 `scripts/android-adb`（同目录几个 `*_wda_*` 脚本同一个写法，详见 `LOCAL_PATCHES.md` 运行期依赖第 7 条）。
+这条下载不是我们发明的旁路，就是上游自己那两处用的同一段代码：源码 bootstrap `scripts/bootstrap_standalone_dev.py:186` 和发布包 assembly `scripts/runtime_release/assembly.py:277` 都调 `copy_adb_sidecar`，前者的 `destination_root` 写死是 `<repo>/android-adb`。**起服务时不会下载**——`munk doctor --fix` 也只报 `adb missing`，不补。
+**不要用软链**：那是机器本地的产物，换台机器（尤其 Windows）就得重来，还顺带把上游钉的版本（37.0.0）换成了本机 SDK 那份。真取不到件时才手设一次**用户级**环境变量（macOS/Linux 写 `~/.zshenv`，Windows `[Environment]::SetEnvironmentVariable("MUNK_ADB_PATH","C:\…\adb.exe","User")`；进程那份环境是起的时候定死的，设完要重启 Local API）。
+一处都不给时 android 那条会进 `/v1/devices` 的 `data.discovery_failures`（Windows 上是 `[WinError 2]`；P9 之后不再连坐整片列表）。
+
+**起服务这一侧现在没有我们的脚本了**（launcher 已删，见 `LOCAL_PATCHES.md` 的 P18–P21）。挂上去的五件事各有各的位置：
+
+| 事 | 现在在哪 |
+|---|---|
+| 我们的执行器被看见 | `packages/agents/pointcheck-runner/pyproject.toml` 里登记的 `munk.runner.runtimes` entry point（包必须 editable 装进 `.venv`，改过 pyproject 要重装一次才刷新元数据） |
+| 选哪个执行器 | profile 配置 `local.runner_runtime.runtime_name: pointcheck`（P18）。两个 runtime 并存又不写这条，上游自己抛 `RunnerRuntimeConflictError` |
+| 两条 post-run 子操作的成本开关 | profile 配置 `local.post_run.knowledge_post_action` / `optimize_case`（P19） |
+| 点检表导入那条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载（P21） |
+| 录屏 sidecar 起不起、node/pnpm 上哪找 | profile 配置 `local.recording_bridge.autostart`（P20）+ `_build_command` 的 npm 兜底（P14/P20）；node/pnpm **只按起 serve 那个进程的 PATH 找**，我们为它加过 env 和配置键，2026-12-18 又撤了（P22 撤销记录）；`munk serve --disable-recording-bridge` 是 autostart 那条的命令行形态 |
+
+所以**换了配置要重启 `munk serve` 才生效**，改了上游 Python 同理。挂载没生效时终端不会给你任何提示，用这三条判活：
+`GET /v1/devices` 返 200、`GET` 打开页面能看到设备、跑一次
+`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-18 撤掉 P22 后实跑 69 项、0 failure、6 条 INFO 只描述本机，一个 token 都不发）。
+
+想整份退回官方执行器做对照，把配置那行改成 `runtime_name: local` 再重启。想省掉我们规划那一发，
+起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`（这条仍是环境变量，我们的 provider 代码读它）。
+
+**成本开关现在是配置，不是启动横幅**（`~/Library/Application Support/MunkAI/config/config.yaml`，Windows 在 `%LOCALAPPDATA%\MunkAI\`）：
+
+```yaml
+local:
+  runner_runtime:
+    runtime_name: pointcheck
+  agents:
+    judge:
+      tool_budget: 0          # P7，为省额度设的，正式用要回上游的 2
+  post_run:
+    knowledge_post_action: false   # P19
+    optimize_case: false           # P19
+  recording_bridge:
+    autostart: false               # P20：不让可选 sidecar 没就绪时打死 serve
+```
+
+- `knowledge_post_action: true` 开回"失败行自动长知识卡片"。**开之前**要先补 `nomic-embed-text-v1.5`
   （91 MB，见 `LOCAL_PATCHES.md` 的"运行期依赖"），否则它会烧完一轮 token 再报缺模型（U8）。
-- `$env:MUNK_OPTIMIZE_POST_ACTION = "1"` 开回"judge 认为该优化时自动追一条 `optimize_case`"。根目录已经对齐，
-  开回来子进程找得到 plan，也就是**真会按每条失败行烧一发请求**（U9/P12）。
-- `MUNK_HOME` 我们只在没设的时候才填 profile 根；外部显式设了就一直沿用外部的值。
+- `optimize_case: true` 开回"judge 认为该优化时自动追一条 `optimize_case`"。子进程和 API 看同一棵数据树是官方入口
+  本来做的事（`munk serve` 会设 `MUNK_HOME`，P12 的 U9 因此不再需要我们补），开回来子进程找得到 plan，
+  也就是**真会按每条失败行烧一发请求**。
+- 什么都不写 = 上游行为（两条子操作都开、serve 启动就拉录屏 sidecar）。
+- 官方入口和以前那个 launcher 有两处行为差别：**MCP 默认开着**（不要就 `munk serve --disable-mcp`），
+  以及 `MUNK_NODE_BIN` 不再由我们的脚本注入——**代码里现在没有任何地方读它**，录屏起桥只按 `shutil_which("pnpm")` / `shutil_which("node")`
+  在**起 serve 那个进程的 PATH** 上找（P22 加过 env→配置→PATH 三层查找，2026-12-18 撤销）。本机 Node 是手工装的独立副本，
+  `.zshrc` 只覆盖交互式 shell，所以要把它写进 `~/.zshenv`（实测非交互的 `zsh -c` 读 `.zshenv`、不读 `.zshrc`）：
+  `export PATH="$HOME/.local/share/node/v22.23.5/bin:$PATH"`，**然后重启 serve**——PATH 是进程起时定死的。
+  没配上时点录屏报 503，原文就写着"node 和 pnpm 只按起 serve 那个进程的 PATH 查找"，页面看得见、不用改前端。
+
+换机器后想知道"这个 shell 里的 node 能不能真的把桥起来"，不用点页面也不用跑 case（0 token、不碰设备，跑完自己收掉进程）。
+**在打算用来起 serve 的那个 shell 里跑**——它验的就是这个 shell 传给子进程的那份 PATH：
+
+```bash
+.venv/bin/python -c "
+from pathlib import Path
+from munk.services.recording.bridge_manager import RecordingBridgeManager
+m = RecordingBridgeManager(project_root=Path('.').resolve()); m.ensure_running()
+print('healthz', m.is_healthy(), m.base_url); m.shutdown()"
+```
 
 设备页可以选"全部"了：`src/munk/adapters/shared/device_queries.py` 的无 platform 分支原来会被单个坏掉的
 发现工厂连坐（本机没有 iOS 工具链 → 整片 `device_discovery_failed` 500），现已按工厂做故障隔离，失败的平台
@@ -141,7 +200,7 @@ Munk 自己的 profile 根下（Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Libr
 仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。
 
 **App 已经建好之后不必再开终端**：页面 `测试` → 「创建测试计划」→「导入」，文件框直接选 `.xlsx` 或 `.csv`（P17，
-后端是 `POST /v1/pointcheck/plans:import-table`，由 `serve_munk_api.py` 挂载，**改了这条要重启 serve**）。
+后端是 `POST /v1/pointcheck/plans:import-table`，由 `munk.local_api.routers` entry point 挂载，**改了这条要重启 serve**）。
 xlsx 用零依赖自研读取（zip + ElementTree），**不装 openpyxl**；因此 Excel 把 `001` 存成数字时拿回来的是 `1`，日期样式不还原，
 只读第一个 sheet，`.xls`（97-2003 二进制）不支持。表缺列、入口不合法、断言类型不认识、编号重复、尾部说明行这些不会静默——
 弹窗会把 `warnings` 念完再让你进 plan；表头在前 10 行里都认不出来直接 422 `table_header_not_found`（这种表导进去一定是空壳 plan）；
@@ -211,13 +270,13 @@ app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由�
 # 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
 $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P6/P7/P9/P10/P11/P12/P14/P15 还在不在，33 项（0 failure，2026-12-17 实跑）
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在，69 项（0 failure，2026-12-18 撤掉 P22 后实跑）
 cd packages/agents/pointcheck-runner
-python -m unittest discover -s tests -t tests        # 74 条
+python -m unittest discover -s tests -t tests        # 103 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
-**2026-12-17 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 33 项 0 failure、`unittest` 74 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。
+**2026-12-18 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 69 项 0 failure（6 条 INFO）、`unittest` 103 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。早前 12-17 那轮是 33 项 / 74 条，差额是 P18–P21（拆掉 serve 脚本后新增的检查）和这期间补的用例；同一天为录屏加过 node 查找配置（P22），当天撤销，检查项也随之减回去。
 
 ### 读结果时的四条边界
 
