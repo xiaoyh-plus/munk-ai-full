@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from munk.artifacts import ARTIFACT_ID_RESULT
+from munk.config import ResolvedConfig, resolve_post_run_child_config
 from munk.execution.models import CaseExecutionResult, PlanExecutionRequest
 from munk.services.operations.command_specs import build_operation_cli_argv
 from munk.services.operations.query_service import OperationQueryService
@@ -24,17 +25,22 @@ def run_case_completion_hooks(
     parent_tracker: OperationTracker,
     request: PlanExecutionRequest,
     result: CaseExecutionResult,
+    resolved_config: ResolvedConfig | None = None,
 ) -> None:
-    _run_optimize_child_if_needed(
-        parent_tracker=parent_tracker,
-        request=request,
-        result=result,
-    )
-    _run_knowledge_post_action_if_needed(
-        parent_tracker=parent_tracker,
-        request=request,
-        result=result,
-    )
+    """`config.post_run` 是成本开关：关掉只影响"要不要追这条子操作"，判定与产物都在它之前落盘。"""
+    switches = resolve_post_run_child_config(resolved_config.config if resolved_config is not None else None)
+    if switches.optimize_case:
+        _run_optimize_child_if_needed(
+            parent_tracker=parent_tracker,
+            request=request,
+            result=result,
+        )
+    if switches.knowledge_post_action:
+        _run_knowledge_post_action_if_needed(
+            parent_tracker=parent_tracker,
+            request=request,
+            result=result,
+        )
 
 
 def _run_optimize_child_if_needed(

@@ -59,6 +59,19 @@ class MunkAgentsConfig(BaseModel):
     knowledge: AgentModelConfig | None = None
 
 
+class RunnerRuntimeConfig(BaseModel):
+    runtime_name: str | None = None
+
+
+class PostRunChildOperationsConfig(BaseModel):
+    knowledge_post_action: bool = True
+    optimize_case: bool = True
+
+
+class RecordingBridgeConfig(BaseModel):
+    autostart: bool = True
+
+
 class PerceptionConfig(BaseModel):
     provider: str | None = None
     cache_dir: str | None = None
@@ -121,6 +134,9 @@ class MunkConfig(BaseModel):
     openai_compatible: OpenAICompatibleSection | None = None
     gemini: GeminiSection | None = None
     agents: MunkAgentsConfig | None = None
+    runner_runtime: RunnerRuntimeConfig | None = None
+    post_run: PostRunChildOperationsConfig | None = None
+    recording_bridge: RecordingBridgeConfig | None = None
     perception: PerceptionConfig | None = None
     proxy: ProxyConfig | None = None
     ios_bridge: IOSBridgeConfig | None = None

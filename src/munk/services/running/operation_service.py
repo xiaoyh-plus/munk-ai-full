@@ -61,6 +61,7 @@ class RunOperationService:
                 parent_tracker=tracker,
                 request=request,
                 result=result,
+                resolved_config=resolved_config,
             )
         data = result.model_dump(mode="json")
         return OperationCommandResult(
@@ -252,6 +253,7 @@ class RunOperationService:
                 parent_tracker=child_tracker,
                 request=request,
                 result=case_result,
+                resolved_config=resolved_config,
             )
         parent_tracker.update_progress(
             **build_run_plan_progress_payload(

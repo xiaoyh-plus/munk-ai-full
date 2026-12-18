@@ -337,25 +337,43 @@ class RecordingBridgeManager:
                 node_bin,
                 str(self.standalone_bootstrap_path),
             ]
-        node_bin = shutil_which("node")
         pnpm_bin = shutil_which("pnpm")
-        if node_bin is None or pnpm_bin is None:
-            raise RecordingBridgeError("missing local Node.js or pnpm executable for recording bridge")
-        return [
-            pnpm_bin,
-            "--dir",
-            str(self.bridge_project_dir),
-            "exec",
-            "fastify",
-            "start",
-            "-l",
-            "warn",
-            "-a",
-            self._host,
-            "-p",
-            str(port),
-            "dist/app.js",
-        ]
+        if pnpm_bin is not None:
+            return [
+                pnpm_bin,
+                "--dir",
+                str(self.bridge_project_dir),
+                "exec",
+                "fastify",
+                "start",
+                "-l",
+                "warn",
+                "-a",
+                self._host,
+                "-p",
+                str(port),
+                "dist/app.js",
+            ]
+        # 没有 pnpm 时直接跑 npm 装出来的 fastify-cli：sidecar 的依赖用哪个包管理器装都不影响
+        # node_modules/fastify-cli/cli.js 是否就位，而 `pnpm exec` 只是它自己的找法。
+        node_bin = shutil_which("node")
+        if node_bin is not None and self.fastify_cli_path.exists():
+            return [
+                node_bin,
+                str(self.fastify_cli_path),
+                "start",
+                "-l",
+                "warn",
+                "-a",
+                self._host,
+                "-p",
+                str(port),
+                "dist/app.js",
+            ]
+        raise RecordingBridgeError(
+            "missing local Node.js or pnpm executable for recording bridge; "
+            "node 和 pnpm 只按起 serve 那个进程的 PATH 查找，装在外面就要先把它挂上 PATH"
+        )
 
     def _format_attempt_summary(self, *, port: int, reason: str, command: list[str]) -> str:
         healthz_url = f"{self._build_http_url(port=port)}/healthz"

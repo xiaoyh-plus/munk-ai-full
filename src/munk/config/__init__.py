@@ -14,6 +14,9 @@ __all__ = [
     "LLMProviderKind",
     "OpenAICompatibleSection",
     "PerceptionConfig",
+    "PostRunChildOperationsConfig",
+    "RecordingBridgeConfig",
+    "ResolvedPostRunChildConfig",
     "ResolvedModelConfig",
     "ResolvedOrchestrationConfig",
     "ResolvedRuntimeConfig",
@@ -31,6 +34,9 @@ __all__ = [
     "resolve_openai_compatible_section",
     "resolve_role_model_config",
     "resolve_orchestration_config",
+    "resolve_runner_runtime_name",
+    "resolve_post_run_child_config",
+    "resolve_recording_bridge_autostart",
     "resolve_orchestration_policy",
     "resolve_runtime_config",
     "resolve_config_file",
@@ -38,6 +44,7 @@ __all__ = [
     "split_flat_to_layered",
     "workspace_config_path",
     "RuntimeConfig",
+    "RunnerRuntimeConfig",
 ]
 
 _EXPORTS = {
@@ -52,6 +59,9 @@ _EXPORTS = {
     "LLMProviderKind": ("munk.config.schema", "LLMProviderKind"),
     "OpenAICompatibleSection": ("munk.config.schema", "OpenAICompatibleSection"),
     "PerceptionConfig": ("munk.config.schema", "PerceptionConfig"),
+    "PostRunChildOperationsConfig": ("munk.config.schema", "PostRunChildOperationsConfig"),
+    "RecordingBridgeConfig": ("munk.config.schema", "RecordingBridgeConfig"),
+    "ResolvedPostRunChildConfig": ("munk.config.resolve", "ResolvedPostRunChildConfig"),
     "ResolvedModelConfig": ("munk.config.resolve", "ResolvedModelConfig"),
     "ResolvedOrchestrationConfig": ("munk.config.resolve", "ResolvedOrchestrationConfig"),
     "ResolvedRuntimeConfig": ("munk.config.resolve", "ResolvedRuntimeConfig"),
@@ -68,6 +78,9 @@ _EXPORTS = {
     "resolve_openai_compatible_section": ("munk.config.resolve", "resolve_openai_compatible_section"),
     "resolve_role_model_config": ("munk.config.resolve", "resolve_role_model_config"),
     "resolve_orchestration_config": ("munk.config.resolve", "resolve_orchestration_config"),
+    "resolve_runner_runtime_name": ("munk.config.resolve", "resolve_runner_runtime_name"),
+    "resolve_post_run_child_config": ("munk.config.resolve", "resolve_post_run_child_config"),
+    "resolve_recording_bridge_autostart": ("munk.config.resolve", "resolve_recording_bridge_autostart"),
     "resolve_orchestration_policy": ("munk.config.resolve", "resolve_orchestration_policy"),
     "resolve_runtime_config": ("munk.config.resolve", "resolve_runtime_config"),
     "resolve_config_file": ("munk.config.load", "resolve_config_file"),
@@ -75,6 +88,7 @@ _EXPORTS = {
     "split_flat_to_layered": ("munk.config.layered", "split_flat_to_layered"),
     "workspace_config_path": ("munk.config.load", "workspace_config_path"),
     "RuntimeConfig": ("munk.config.schema", "RuntimeConfig"),
+    "RunnerRuntimeConfig": ("munk.config.schema", "RunnerRuntimeConfig"),
     "SettleMode": ("munk.config.schema", "SettleMode"),
 }
 

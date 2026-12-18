@@ -12,11 +12,17 @@ def serve_local_api(
     port: int = DEFAULT_LOCAL_API_PORT,
     log_level: str = "info",
     enable_mcp: bool = True,
+    start_recording_bridge: bool = True,
 ) -> None:
     from munk.adapters.local_api.app import create_local_api_app
 
     uvicorn.run(
-        create_local_api_app(enable_mcp=enable_mcp, mcp_host=host, mcp_port=port),
+        create_local_api_app(
+            enable_mcp=enable_mcp,
+            mcp_host=host,
+            mcp_port=port,
+            start_recording_bridge=start_recording_bridge,
+        ),
         host=host,
         port=port,
         log_level=log_level,

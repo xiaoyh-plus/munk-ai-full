@@ -192,6 +192,37 @@ def resolve_runtime_config(config: MunkConfig) -> ResolvedRuntimeConfig:
     return ResolvedRuntimeConfig(**resolved_values)
 
 
+def resolve_runner_runtime_name(config: MunkConfig) -> str | None:
+    """`runner_runtime.runtime_name` 为空时返回 None，交给 entry point 自己的解析规则。"""
+    section = config.runner_runtime
+    if section is None:
+        return None
+    return (section.runtime_name or "").strip() or None
+
+
+@dataclass(frozen=True)
+class ResolvedPostRunChildConfig:
+    knowledge_post_action: bool
+    optimize_case: bool
+
+
+def resolve_post_run_child_config(config: MunkConfig | None) -> ResolvedPostRunChildConfig:
+    """没有配置文件时按上游原行为走：两条子操作都开。"""
+    section = config.post_run if config is not None else None
+    if section is None:
+        return ResolvedPostRunChildConfig(knowledge_post_action=True, optimize_case=True)
+    return ResolvedPostRunChildConfig(
+        knowledge_post_action=section.knowledge_post_action,
+        optimize_case=section.optimize_case,
+    )
+
+
+def resolve_recording_bridge_autostart(config: MunkConfig | None) -> bool:
+    """`munk serve` 是否在启动时就拉起录屏 sidecar。关掉不影响录屏本身——第一次真正录制仍会懒启动。"""
+    section = config.recording_bridge if config is not None else None
+    return True if section is None else bool(section.autostart)
+
+
 def resolve_orchestration_config(config: MunkConfig) -> ResolvedOrchestrationConfig:
     orchestration = config.orchestration
     return ResolvedOrchestrationConfig(
