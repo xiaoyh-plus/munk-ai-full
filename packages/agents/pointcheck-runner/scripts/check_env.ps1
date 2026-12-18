@@ -92,14 +92,37 @@ if (-not $adb) {
     Show-Check "可选" "adb" $True "adb $adbVer，已授权设备 $devices 台"
 }
 
-# 5. node（只为在浏览器看 web-ui 报告；API 与 judge 不依赖）
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) {
-    Show-Check "可选" "node" $False "未安装 node" "需要 web-ui 报告页时再装 Node 20+"
+# 4b. Munk 自己的设备列表读的是仓库内 android-adb\windows\platform-tools\adb.exe，
+# 那条查找不回退 PATH（src/munk/runtime_distribution/resolver.py:163-167），所以 PATH 上有 adb 不等于页面能列出设备。
+$layoutAdb = if ($found) { Join-Path (Resolve-Path $found).Path 'android-adb\windows\platform-tools\adb.exe' } else { $null }
+if (-not $layoutAdb) {
+    Show-Check "可选" "adb 布局" $False "还没定出源码根目录，无法查这条" "先给 -Repo 或 MUNK_REPO"
+} elseif (Test-Path $layoutAdb) {
+    Show-Check "可选" "adb 布局" $True "$layoutAdb（页面设备列表认的就是这份）"
 } else {
-    $nodeRaw = (& node --version) -join ""
+    Show-Check "可选" "adb 布局" $False "仓库内没有 $layoutAdb——PATH 上有 adb 也不够，/v1/devices 的 android 会落在 discovery_failures" `
+        "跑上游取件脚本：python scripts\device\download_android_platform_tools.py --version-config config\build\runtime-version.json --destination-root android-adb"
+}
+
+# 5. node（web-ui 报告页要它构建，录屏 sidecar 要它起 API）
+# 和 .sh 那份同一个坑：量的是**这个终端**的 PATH，而真正需要 node 的是常驻的 `munk serve` 进程，
+# 它只认自己启动那一刻的 PATH。Windows 改环境变量同样只影响之后新建的进程，所以在跑 serve 时补一句。
+$node = Get-Command node -ErrorAction SilentlyContinue
+$serving = @(Get-CimInstance Win32_Process -Filter "Name LIKE '%python%'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'munk\s+serve' })
+if (-not $node) {
+    Show-Check "可选" "node" $False "本终端找不到 node" "需要 web-ui 报告页或录屏时再装 Node 20+；装完要重启在跑的 serve"
+} else {
+    $nodeRaw = (& $node.Source --version) -join ""
     $major = [int]($nodeRaw -replace "v(\d+).*", '$1')
-    Show-Check "可选" "node" ($major -ge 20) "node $nodeRaw" $(if ($major -lt 20) { "apps/web-ui 需要 Node 20 及以上" } else { "" })
+    if ($major -lt 20) {
+        Show-Check "可选" "node" $False "node $nodeRaw 低于 20" "apps/web-ui 需要 Node 20 及以上"
+    } elseif ($serving.Count -gt 0) {
+        Show-Check "可选" "node" $True "node $nodeRaw（$($node.Source)）；serve pid $(@($serving[0].ProcessId) -join ',') 在跑" `
+            "录屏起桥认的是 serve 那个进程自己的 PATH：改过 node 位置就要重启 serve，本终端补 PATH 不影响它"
+    } else {
+        Show-Check "可选" "node" $True "node $nodeRaw（$($node.Source)）"
+    }
 }
 
 Write-Host ""

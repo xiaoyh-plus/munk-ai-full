@@ -67,6 +67,16 @@ else
 fi
 
 # 3. adb（跑真机需要，离线评测不需要）
+# PATH 上这份只喂我们的执行链；Munk 自己的设备列表走仓库内 android-adb/<os>/platform-tools/adb，
+# 那条查找不回退 PATH（src/munk/runtime_distribution/resolver.py:163-167），所以两个都要量。
+case "$(uname -s)" in
+    Darwin) adb_os=macos ;;
+    Linux) adb_os=linux ;;
+    *) adb_os=windows ;;
+esac
+munk_repo="${MUNK_REPO:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
+layout_adb="$munk_repo/android-adb/$adb_os/platform-tools/$( [ "$adb_os" = windows ] && echo adb.exe || echo adb )"
+
 if command -v adb >/dev/null 2>&1; then
     ver="$(adb version | sed -n 's/.*Version //p')"
     devices="$(adb devices | awk 'NR>1 && $2=="device"' | wc -l | tr -d ' ')"
@@ -75,13 +85,59 @@ else
     show 可选 adb 1 "找不到 adb" "只跑离线雏形评测可忽略；跑真机前装 Android platform-tools"
 fi
 
-# 4. node（只为在浏览器看 web-ui 报告；API 与 judge 不依赖）
-if command -v node >/dev/null 2>&1; then
-    node_raw="$(node --version)"
-    major="$(echo "$node_raw" | sed 's/v\([0-9]*\).*/\1/')"
-    [ "$major" -ge 20 ] && show 可选 node 0 "node $node_raw" || show 可选 node 1 "node $node_raw 低于 20" "apps/web-ui 需要 Node 20+"
+if [ -x "$layout_adb" ]; then
+    show 可选 "adb 布局" 0 "$layout_adb（页面设备列表认的就是这份）"
 else
-    show 可选 node 1 "未安装 node" "需要 web-ui 报告页时再装 Node 20+"
+    show 可选 "adb 布局" 1 "仓库内没有 $layout_adb——PATH 上有 adb 也不够，/v1/devices 的 android 会落在 discovery_failures" \
+        "跑上游取件脚本：python scripts/device/download_android_platform_tools.py --version-config config/build/runtime-version.json --destination-root android-adb"
+fi
+
+# 4. node（web-ui 报告页要它构建，录屏 sidecar 要它起 API）
+# 只查"这个 shell 找不找得到 node"是不够的：起桥的是常驻的 `munk serve` 进程，它只认自己那份 PATH，
+# 而 `.zshrc` 里的 PATH 只对交互式 shell 生效。所以这里分三层量：当前 shell / 非交互 shell / 真在跑的 serve。
+find_in_path() { # $1=PATH 值 $2=可执行名；打印第一个命中的绝对路径，找不到返回 1
+    old_ifs=$IFS; IFS=:
+    for dir in $1; do
+        [ -x "$dir/$2" ] && { printf '%s\n' "$dir/$2"; IFS=$old_ifs; return 0; }
+    done
+    IFS=$old_ifs
+    return 1
+}
+
+serve_pid="$(pgrep -f 'munk serve' 2>/dev/null | head -n 1)"
+serve_path=""
+[ -n "$serve_pid" ] && serve_path="$(ps eww -p "$serve_pid" 2>/dev/null | tr ' ' '\n' | sed -n 's/^PATH=//p' | head -n 1)"
+node_here="$(command -v node 2>/dev/null)"
+# 干净环境跑一次非交互 shell：这样只会读到 `.zshenv` 那类每次启动都生效的文件，读不到 `.zshrc`。
+# 直接 `zsh -c` 不行——子进程继承本终端已导出的 PATH，永远"找得到"，量出来是假绿。
+node_cold="$(env -i HOME="$HOME" USER="${USER:-}" "${SHELL:-/bin/zsh}" -c 'command -v node' 2>/dev/null)"
+
+if [ -n "$serve_pid" ]; then
+    if [ -n "$serve_path" ]; then
+        serve_node="$(find_in_path "$serve_path" node 2>/dev/null)"
+        if [ -n "$serve_node" ]; then
+            show 可选 node 0 "serve pid $serve_pid 的 PATH 里有 node（$serve_node），录屏起桥认的就是这份"
+        else
+            show 可选 node 1 "serve pid $serve_pid 在跑，但它的 PATH 里没有 node——点录屏会 503" \
+                "把 node 目录写进 ~/.zshenv 再重启 serve（PATH 是进程起时定死的，本终端补上不影响它）"
+        fi
+    else
+        show 可选 node 1 "serve pid $serve_pid 在跑，但读不到它的环境，无法断定它看没看见 node" \
+            "手动核一下：ps eww -p $serve_pid | tr ' ' '\n' | grep ^PATH="
+    fi
+elif [ -z "$node_cold" ] && [ -z "$node_here" ]; then
+    show 可选 node 1 "未安装 node（本终端与干净环境的非交互 shell 都找不到）" \
+        "需要 web-ui 报告页或录屏时再装 Node 20+"
+elif [ -z "$node_cold" ]; then
+    show 可选 node 1 "本终端找得到 node（$node_here），但干净环境的非交互 shell 找不到" \
+        "PATH 多半只写在 ~/.zshrc（只有交互式 shell 读得到）。serve 若不是从交互式终端起的，点录屏就 503——把 node 目录写进 ~/.zshenv"
+else
+    major="$("$node_cold" --version 2>/dev/null | sed 's/v\([0-9]*\).*/\1/')"
+    if [ "${major:-0}" -lt 20 ]; then
+        show 可选 node 1 "node $("$node_cold" --version 2>&1) 低于 20" "apps/web-ui 需要 Node 20+"
+    else
+        show 可选 node 0 "node $("$node_cold" --version 2>&1)（$node_cold），非交互 shell 也找得到"
+    fi
 fi
 
 echo

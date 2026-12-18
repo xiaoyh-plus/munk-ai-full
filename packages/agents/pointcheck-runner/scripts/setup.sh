@@ -72,3 +72,5 @@ echo
 echo "完成。"
 echo "  激活     source $VENV/bin/activate"
 echo "  启动服务 $VENV/bin/munk serve --port 16888"
+echo "  给 adb   $VENV/bin/python $REPO/scripts/device/download_android_platform_tools.py --version-config $REPO/config/build/runtime-version.json --destination-root $REPO/android-adb"
+echo "           （每台机器跑一次；Munk 的设备列表只认 android-adb/<os>/platform-tools/adb，不建软链，见 README）"
