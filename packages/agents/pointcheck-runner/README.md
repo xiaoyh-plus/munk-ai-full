@@ -37,8 +37,9 @@ curl -s -X POST http://127.0.0.1:16888/v1/run/case -H 'Content-Type: application
 ② `munk serve` 除了往终端写，还把日志落到 `<profile>/logs/serve.log`（`adapters/cli/serve_command.py:89`）；
 本机实测把 stdout 重定向到文件时启动那几行是块缓冲的、看不到，判活请用 `/v1/devices` 返 200。
 adb 不设环境变量、也不建软链：上游开发态布局找的是 `android-adb/macos/platform-tools/adb`（`src/munk/runtime_distribution/resolver.py:154-161`），
-本机走上游自带的取件脚本装出这一份（37.0.0，见下面"adb 是每台机器准备一次"）；换机器同一句命令即可，`MUNK_ADB_PATH` 只在取不到件时兜底。
-不给时 `/v1/devices` 里 android 会落在 `discovery_failures`（P9 之后不会再把整片列表打死）；
+本机由 `scripts/fetch_runtime_assets.py` 装出这一份（上游钉的 37.0.0，**默认先走国内镜像、官方源只做兜底**，见下面"adb 是每台机器准备一次"）；**`setup.sh` / `setup.ps1` 装完包会自动跑它**。
+`MUNK_ADB_PATH` 不是兜底而是风险：上游那条查找**先读变量再读布局**，设了它取到位的钉版就轮不到，所以口径是"别设，设过就 unset"。
+不给 adb 时 `/v1/devices` 里 android 会落在 `discovery_failures`（P9 之后不会再把整片列表打死）；
 上游那条查找**不回退 PATH**，所以我们的执行链（走 PATH 上的 `adb`）不受这条影响——详见下面"adb 是每台机器准备一次"。
 
 ### 交接五条（换电脑 / 新会话接手时，先读这段）
@@ -63,8 +64,10 @@ adb 不设环境变量、也不建软链：上游开发态布局找的是 `andro
    12-17 的实测代价是"judge 不再补读屏"，短行未见质量损失，复杂行仍未测（P7）。
    **录屏不靠配置键找 node**：`pnpm`/`node` 只按**起 serve 那个进程**的 PATH 找（P14/P20；为它加过配置键的 P22 已撤销），
    所以用录屏的机器要把 node 目录写进 `~/.zshenv`（zsh 的非交互 shell 读不到 `~/.zshrc`），或者从已经能看到 node 的终端里起 serve。
-   **这份配置不在仓里，新机器上空有代码也起不来**；`android-adb/<os>/platform-tools`（找 adb）和
-   `apps/web-ui/dist`、`sidecars/*/node_modules`（页面与录屏）同样要各机器自己建一次。
+   **这份配置不在仓里，新机器上空有代码也起不来**；`android-adb/<os>/platform-tools`（找 adb）、
+   `packages/shared/perception-sdk-full/.../detect/detect.onnx`（perception engine 构造期要，缺了 run 死在 context prepare 报 `NO_SUCHFILE`）、
+   `apps/web-ui/dist`、`sidecars/*/node_modules`（页面与录屏）同样要各机器自己建一次——前两份 `setup` 会自动取，取没取齐用
+   `fetch_runtime_assets.py --check` 问它（`check_env` 的那条"运行期产物"就是它的输出）。
 4. **他定过、不要自己改主意的规矩**：**用法是"一张表跑完看报告"（2026-12-17 明确）**，但第一次整表跑要先用可跑子集，且知道行数直接乘额度；落点是 WLAN 屏的行不走公网通道；
    判定严格按表里原文，对不上先改那一行而不是改代码；最终结论归 Munk 的 judge，**但本地断言的文字会进 judge 的 prompt，所以它的措辞必须自洽**（见顶部判定归属）；
    **不许为了省 token 做降级或多余操作**；任何上游改动都要登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
@@ -88,8 +91,13 @@ $env:PYTHONIOENCODING = "utf-8"
 powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scripts\check_env.ps1
 
 # 先看计划再建环境（venv 落在仓库根 .venv，可整套删掉重来）
+# setup 装完包会自动取两份运行期产物（detect.onnx + 上游钉版 platform-tools），国内网络加 -IndexUrl 也行
 powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scripts\setup.ps1 -DryRun
 powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scripts\setup.ps1
+
+# 装完却想单独重取/只量一下（--check 不联网、不写文件）
+.\.venv\Scripts\python.exe packages\agents\pointcheck-runner\scripts\fetch_runtime_assets.py --check
+.\.venv\Scripts\python.exe packages\agents\pointcheck-runner\scripts\fetch_runtime_assets.py --only adb
 
 # 浏览器那条路的页面是静态产物，且 dist 被上游 gitignore 了，所以要自己建一次
 # 跳过这步不报错，只是 http://127.0.0.1:16888/ 返回 503 的 JSON（需要 Node ≥ 20）
@@ -107,23 +115,32 @@ $env:PYTHONIOENCODING = "utf-8"
 munk serve --port 16888
 ```
 
-**adb 是每台机器准备一次，不在这里配，也不靠环境变量**（下面这段就是那"一次"的内容）：Munk 自己的设备发现走
-`resolve_runtime_layout().adb_path`，开发态布局下它指向仓库内 `android-adb/<os>/platform-tools/adb`，
+**adb 与 `detect.onnx` 是每台机器准备一次的运行期产物，不在配置里，也不靠环境变量**（下面这段就是那"一次"的内容）：
+Munk 自己的设备发现走 `resolve_runtime_layout().adb_path`，开发态布局下它指向仓库内 `android-adb/<os>/platform-tools/adb`，
 而 `_resolved_adb_path`（`src/munk/runtime_distribution/resolver.py:163-167`）**不回退 PATH**——所以"把 platform-tools 挂上 PATH"
 只喂到我们的执行链（`pointcheck/backend.py:68` 默认调 `adb`），喂不到它的设备列表。
 `MUNK_ADB_PATH` 是上游自己进程内的交接位（`munk/paths.py:48-52` 的 `export_adb_env()` 写、`munk_device_android/discovery.py:96-101` 读，
 `adapters/shared/device_queries.py:35/50` 每次列设备前都会先写它，上游测试也钉着），**不是留给人手设的入口**，更不是我们加的——所以没有"删掉"这一说。
-上游给的正路是自己把 platform-tools 下载到那个布局位置上（本机 12-18 实测跑通，零模型 token，约 15 MB，`dl.google.com` 可达）：
+但要清楚它的优先级：那条查找**先读变量、后读布局**，所以手设一次"先用本机 adb"之后，取到位的钉版就永远轮不到，页面列出的还是 SDK 那份。
+**口径是别设它；设过就 `unset`（Windows 删用户级变量），让 `setup` 取到的那一份生效**——取件成功不等于生效，`fetch_runtime_assets.py` 两种情况都会念出来。
+
+取件用我们包里的一个入口。**adb 的源顺序写死在脚本里：先国内镜像，取不成才兜官方源**——`dl.google.com` 在国内是"慢但不失败"，上游那条 curl 又没有任何时限，把官方源当第一源等于让 setup 等一小时；正确性跟顺序无关（照旧由上游校 sha256 与 `Pkg.Revision`，镜像钉漂了直接拒用）。模型那份仍只有上游一个源。
 
 ```bash
-.venv/bin/python scripts/device/download_android_platform_tools.py \
-  --version-config config/build/runtime-version.json --destination-root android-adb
+.venv/bin/python packages/agents/pointcheck-runner/scripts/fetch_runtime_assets.py            # setup 装完包会自动跑这一条
+.venv/bin/python packages/agents/pointcheck-runner/scripts/fetch_runtime_assets.py --check    # 只量现状，不联网、不写文件
+.venv/bin/python packages/agents/pointcheck-runner/scripts/fetch_runtime_assets.py --mirror   # 只走镜像，连兜底那一发官方源也不发
 ```
 
-**后面这两个参数不能省**：脚本自己的 `ROOT_DIR = parents[1]` 从 `scripts/device/` 算出来的是 `<repo>/scripts`，
-默认 `--version-config` 指向不存在的文件、默认 `--destination-root` 解压到 `scripts/android-adb`（同目录几个 `*_wda_*` 脚本同一个写法，详见 `LOCAL_PATCHES.md` 运行期依赖第 7 条）。
-这条下载不是我们发明的旁路，就是上游自己那两处用的同一段代码：源码 bootstrap `scripts/bootstrap_standalone_dev.py:186` 和发布包 assembly `scripts/runtime_release/assembly.py:277` 都调 `copy_adb_sidecar`，前者的 `destination_root` 写死是 `<repo>/android-adb`。**起服务时不会下载**——`munk doctor --fix` 也只报 `adb missing`，不补。
-**不要用软链**：那是机器本地的产物，换台机器（尤其 Windows）就得重来，还顺带把上游钉的版本（37.0.0）换成了本机 SDK 那份。真取不到件时才手设一次**用户级**环境变量（macOS/Linux 写 `~/.zshenv`，Windows `[Environment]::SetEnvironmentVariable("MUNK_ADB_PATH","C:\…\adb.exe","User")`；进程那份环境是起的时候定死的，设完要重启 Local API）。
+`--mirror` 读的是 `config/android-platform-tools-cn.json`（默认第一源就是它）：腾讯镜像的 `platform-tools_r37.0.0-{darwin,linux,win}.zip`，
+**只换 URL，version 与 sha256 必须继续和 `config/build/runtime-version.json` 一模一样**（取件前会比对，钉漂了直接拒用并让你把镜像文件改成一致）。
+adb 那份走的是上游自己的下载逻辑：`scripts/bootstrap_standalone_dev.py:186` 和发布包 assembly `scripts/runtime_release/assembly.py:277`
+调的同一个 `install_android_platform_tools`，**起服务时不会下载**——`munk doctor --fix` 也只报 `adb missing`，不补。
+上游那个独立脚本 `scripts/device/download_android_platform_tools.py` 也能用，但**两个参数不能省**（`--version-config` / `--destination-root`）：
+它的 `ROOT_DIR = parents[1]` 从 `scripts/device/` 算出来是 `<repo>/scripts`，默认路径全指错（详见 `LOCAL_PATCHES.md` 运行期依赖第 7 条）；取件脚本已经把这两个参数带好了。
+**不要用软链**：那是机器本地的产物，换台机器（尤其 Windows）就得重来，还顺带把上游钉的版本（37.0.0）换成了本机 SDK 那份。
+两个源都不通时的正解也不是设变量：把 `platform-tools_r<版本>-<系统>.zip` 放进 `<repo>/android-adb/downloads/`（文件名照上游钉的 URL 末段）再跑一次本脚本——
+上游会先按钉的 sha256 校验这个归档、再读解压后 `source.properties` 的 `Pkg.Revision`，所以塞进去的东西对不上就装不出来。
 一处都不给时 android 那条会进 `/v1/devices` 的 `data.discovery_failures`（Windows 上是 `[WinError 2]`；P9 之后不再连坐整片列表）。
 
 **起服务这一侧现在没有我们的脚本了**（launcher 已删，见 `LOCAL_PATCHES.md` 的 P18–P21）。挂上去的五件事各有各的位置：
@@ -133,12 +150,12 @@ munk serve --port 16888
 | 我们的执行器被看见 | `packages/agents/pointcheck-runner/pyproject.toml` 里登记的 `munk.runner.runtimes` entry point（包必须 editable 装进 `.venv`，改过 pyproject 要重装一次才刷新元数据） |
 | 选哪个执行器 | profile 配置 `local.runner_runtime.runtime_name: pointcheck`（P18）。两个 runtime 并存又不写这条，上游自己抛 `RunnerRuntimeConflictError` |
 | 两条 post-run 子操作的成本开关 | profile 配置 `local.post_run.knowledge_post_action` / `optimize_case`（P19） |
-| 点检表导入 + 配置生效自检两条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载（P21） |
+| 点检表导入、一句话生成表、配置生效自检三条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载（P21） |
 | 录屏 sidecar 起不起、node/pnpm 上哪找 | profile 配置 `local.recording_bridge.autostart`（P20）+ `_build_command` 的 npm 兜底（P14/P20）；node/pnpm **只按起 serve 那个进程的 PATH 找**，我们为它加过 env 和配置键，2026-12-18 又撤了（P22 撤销记录）；`munk serve --disable-recording-bridge` 是 autostart 那条的命令行形态 |
 
 **这几条配置不是都要重启**：`runner_runtime` / `post_run` / `agents.judge.tool_budget` 是每次运行现读的（上游 `MachineCommandService._require_resolved_config` 每个操作都重新解析一遍配置文件，`load_config_context` 没有缓存），改了下一行就生效；只有 `recording_bridge.autostart` 在起服务那一刻读一次（`serve_command.py:115`）；改上游的 Python 源码同理，必须重启。**不用背这张表**——`GET /v1/pointcheck/readiness?fmt=text` 会逐项告诉你生效值和它是哪一类。挂载没生效时终端不会给你任何提示，用这几条判活：
 `GET /v1/devices` 返 200、`GET` 打开页面能看到设备、`GET /v1/pointcheck/readiness` 返 JSON（返 HTML 就是路由没挂上，被 UI catch-all 吞了）、跑一次
-`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-21 实跑 90 项、0 failure、7 条 INFO 只描述本机，一个 token 都不发）。
+`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-21 实跑 90 项 PASS、0 failure、8 条 INFO 只描述本机，一个 token 都不发）。
 
 想整份退回官方执行器做对照，把配置那行改成 `runtime_name: local` 再重启。想省掉我们规划那一发，
 起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`（这条仍是环境变量，我们的 provider 代码读它）。
@@ -210,6 +227,21 @@ xlsx 用零依赖自研读取（zip + ElementTree），**不装 openpyxl**；因
 弹窗会把 `warnings` 念完再让你进 plan；表头在前 10 行里都认不出来直接 422 `table_header_not_found`（这种表导进去一定是空壳 plan）；
 编码不是 UTF-8/GBK 直接 422 告诉你选 `.xlsx` 或另存为 CSV UTF-8。`--create-app` 只有命令行有（`POST /v1/apps` 撞 U5 的 embedding 422）。
 
+**没有表也可以只说一句话**：同一个弹窗切到「一句话生成」，写"点检一下 WLAN 页，能看到已保存的网络"这类两三行描述，
+后端是 `POST /v1/pointcheck/plans:from-words`（`src/pointcheck/nl_table.py` + 同一个 import service，P21 那个组）。
+它**只生成表**，不另起一条落库路径：模型按 `CANONICAL_HEADER` 的 11 格回数据行，表头由我们自己补，
+交回来的行照走 `parse_rows` → `to_case` → 和文件导入**同一个** `PlanImportService.import_plan`，
+所以警告、编号、入口合法性、断言类型这些判据完全一致，没有第二条真相。prompt 里带两份锚点：
+canonical 表头 + 仓里现成的表（`tables/settings.csv` 等，`reference_tables()` 取，每份最多 6 行），
+并写死"「入口」只在需求里给过 Android 动作名或 包名/.Activity 时才填，**绝不自己编一个入口**"。
+plan 就在这一次调用里建好；弹窗同时把生成的表原文和用量摊出来给你核对，有警告就停在弹窗里念完再让你跳转，
+旁边一个「下载这张表」（带 BOM，Excel 直接开）——改完可以走导入那条路重导。
+生成 0 行 422 `table_empty`、回的又不是表 422 `table_not_generated`、通道没配 422 `model_channel_unavailable`。
+命令行同一条路：`python packages/agents/pointcheck-runner/scripts/gen_table_from_words.py "点检一下 WLAN 页，能看到已保存的网络" --out /tmp/t.csv`（`--show-prompt` 只看 prompt 不发请求）。
+**这条路是要花额度的**（一次生成一发请求，行数多则按表长涨），所以想零成本先看形状就在起 serve 前设 `MUNK_POINTCHECK_PROVIDER=script`——
+它会让这条路回放脚本而不是打模型，`warnings` 第一条「模型通道=脚本回放（…），本次不产生真实调用」会原样显示在弹窗里；
+真通道时第一条则是「模型通道=\<来源\>（base_url / model）」，只有形状没有 key。
+
 3. 浏览器开 `http://127.0.0.1:16888/`：先在设置页把模型通道填好（base_url / model / api_key，
    落 `~/Library/Application Support/MunkAI/config/config.yaml`，不进仓库）；然后选中这个 app 的 plan，点 **Run Plan** 整表跑。
    跑完看三处：结论（它的 judge 出的 `passed / failed / incomplete`）、证据面板（judge 引用的屏幕文字）、
@@ -276,11 +308,11 @@ $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
 python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在 + 配置生效自检的判据 + 菜单收敛是否写死，90 项（0 failure，2026-12-21 实跑）
 cd packages/agents/pointcheck-runner
-python -m unittest discover -s tests -t tests        # 112 条
+python -m unittest discover -s tests -t tests        # 141 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
-**2026-12-21 上午在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 90 项 0 failure（7 条 INFO）、`unittest` 112 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。检查项是随补丁长出来的（12-17 那轮 33 项 / 74 条，之后 P18–P21、配置生效自检、点检表少一列、菜单写死各加一批），**别拿文档里的数当基线**——跑一次脚本自己报，`print` 的就是判据。
+**2026-12-21 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 90 项 0 failure（夜里再跑是 7 条 INFO，那几条念的是本机状态）、`unittest` 141 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。检查项是随补丁长出来的（12-17 那轮 33 项 / 74 条，之后 P18–P21、配置生效自检、点检表少一列、菜单写死、一句话生成表、取件判据各加一批），**别拿文档里的数当基线**——跑一次脚本自己报，`print` 的就是判据。
 
 ### 读结果时的四条边界
 
@@ -308,6 +340,10 @@ C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度�
 | `cli.py` | 脱离 Munk 跑整张表的命令行入口，零 token 回归用 |
 | `munk_backend.py` | 从 Munk 的设备句柄只取 serial，其余走我们的 adb（原因见 `backend.py` 抓取路径） |
 | `munk_runtime.py` | Munk runner 插槽的实现：case → `Request`、执行、写 judge 读得到的四类产物 |
+| `table_plan.py` | 一行点检表 → Munk 的 case（`source_metadata` 带 entry / assert_type / fingerprint） |
+| `nl_table.py` | 一两句话 → 表的数据行：只判形状（11 格、入口写法），语义仍交给 `table.parse_rows` |
+| `table_import_api.py` | 页面上那两条路由：选表导入、一句话生成——共用同一个 import service，无第二套落库 |
+| `readiness_api.py` | `GET /v1/pointcheck/readiness` 的判据：逐项问上游运行期用的同一个 resolver |
 
 ## 三条不能松的规则
 
@@ -343,12 +379,16 @@ children 全为 0（P11/P12 在 plan 子 case 路径上同样封住）；010 那
 **P16 的入口收敛 12-18 在浏览器里实测过，2026-12-21 上午改成写死**（一开始是 `VITE_MUNK_UI_ENTRIES=pointcheck` 的构建开关，后来按要求去掉开关、隐藏集直接写在 `apps/web-ui/src/shared/lib/uiProfile.ts`，因为 `dist` 不进仓、换一台不带这个变量构建的机器就又看到全量菜单——那台 Windows 机器上就是这么被读成"改动没提交"的）：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩两项，设备页卡片的「录屏」按钮与「创建测试计划」下拉里的「新建」都收掉，而 `http://127.0.0.1:16888/recording` 直达仍能打开录制工作台——**藏入口，没删功能**。写死后 `npx vitest run` = 172 passed / 2 failed（改的是上游 `AppShell.spec.ts` 三条、`HomePage.spec.ts` 两条入口断言的口径，那两条红在 HEAD 的独立 worktree 里同样失败，是基线既有问题）。这件事本身由 `check_ui_entry_profile_is_hardcoded()` 钉住：集合硬编码、`apps/web-ui` 全工程搜不到那个变量、四个 `isEntryPointShown` 调用点还在、两个上游用例的口径和隐藏集一致；`dist` 只报 INFO（它不进仓，一台新机器上根本没有；而"打包后搜不搜得到某个串"在 Vite 的 define 折叠下恒真，钉不住东西）。
 **同日 P17：页面里直接选一张表就出 plan**（`tables/settings.csv` 那 10 行 → `plan_20261218073029_a3a7e51c`，落库文件里 `source_metadata` 带着 `entry/assert_type/assert_target`，010 那种主观行只有 `page/row_no/fingerprint`；导入后自动跳 plan 详情页）。
 **同日补上 `.xlsx`（零依赖自研读取，没装 openpyxl）**：用 openpyxl 独立造一份真 OOXML（第 1 行合并大标题 + 第 2 行表头 + 单元格内换行 + 多余的「说明」sheet）从页面选进去 → `plan_20261218080645_3eb0c346`，10 条 case，弹窗原样回显"表头在第 2 行，之前 1 行按标题跳过"，读完警告才让跳转。
-畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件 **112 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
+畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件当时 **112 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
 **少一列这一种是 12-18 夜里补的**：`tables/settings.csv` 的 010 行自己就少打了一个逗号，"提示"整格挪到了"期望值"，而期望值没配断言类型根本没人读（`Assertion` 只在断言类型合法时才建）——错得静默，所以解析器现在遇到"有期望值、无断言类型"的行会点名"该行可能比表头少一列、内容整体左移了一格"，表也补回 11 格。两条用例钉住改好的表导入零警告、少一格必须报。
 **同日 21:38 第一次跑完整张 8 行表**（`plan_20261218085823_8389d0cb`，官方 serve，`op_20261218133834_a93edcf4`）：`run_plan` `succeeded`，8 条子 case = **5 passed（001/002/004/005/006）/ 2 failed（003、009）/ 1 inconclusive（010，设计如此）**，4 分 37 秒、约 31,362 token（逐行 3.0k–4.5k，009 那行死在输入通道所以没记账）。003 仍是那条语义不一致：点检项写"能看到设备名"、预期结果只断言页面上有"蓝牙"两字，judge 原话指出"属于弱校验，未覆盖核心业务需求"——按"对不上先改那一行"处理，改表不动代码。009 的 `judge_reason` 是 `adb 失败(255) ... InputShellCommand.sendText NullPointerException`，就是等 uiautomator2 输入通道那一件。**这张 `report.json` 里没有任何 token 字段**（`totals` 只有 case 计数），单价仍要逐行去 run 目录的 `result.json` 看——#26 那条残缺没修。
+**2026-12-21 这两件事只在离线套件里成立（29 条新用例，套件 141 条全绿）**：一句话生成的形状与错误码（`MockProvider` / `ScriptedProvider` 走真路由）、取件脚本的判据（缺件 / 版本不符 / 被 `MUNK_ADB_PATH` 盖过 / 镜像钉漂移 / 默认源顺序是"镜像先、官方兜底"且推荐命令不带参数）。
+**同日下午「一句话生成」补了运行侧与页面侧（仍然 0 模型调用）**：`npm run build-only` 重建后新 bundle 里有 `plans:from-words`；用 `MUNK_POINTCHECK_PROVIDER=script` 临时起一台 serve，`POST` 打到 422（缺 `app_id` / 多余字段被 `extra="forbid"` 拒）与 502 `model_call_failed`（message 里带着实读 `settings.csv` 的 prompt 开头），浏览器弹窗点「生成并导入」后原样回显这句——**验完把那台 serve 停了**（脚本通道会让真跑变成回放）。**没验的仍是一件事**：真模型写出来的表长什么样（要发额度，你自己点）。
 
 未验证：`order_for_reuse` 那条接屏优化在真机上仍未验过（**而且它在整表跑法里不生效**——plan 的每条子操作各自起一台设备会话，
 `running/operation_service.py:112-190` 建子操作时 `requires_device=False`、`services/running/runtime_host.py:121-132` 在每条子操作里重新 open，12-18 那发也确实是每行都从复位开始）；
 换 App / 换 ROM 后文字定位是否照样够用；可逆写行的还原语义（分类定过，代码没有）；
 需要打字的行（009 已实测死在 AOSP-16 的 `input text`，等 uiautomator2 输入通道）；
-budget=2 下复杂行是否真能靠补读屏翻案。
+budget=2 下复杂行是否真能靠补读屏翻案；
+**页面「一句话生成」的真模型那一发**（路由与弹窗已在脚本通道上点通，见上一条；换成 profile 里那条真通道后生成的表是否可用、行数与 token 多少，仍未验——这是要花钱的，由你点）；
+**Windows 侧的 `setup.ps1` / `check_env.ps1` / `fetch_runtime_assets.py`**（本机没有 PowerShell，这三份只做过静态检查，取件与镜像链路未在 Windows 上跑过）。
