@@ -168,16 +168,26 @@ export const enUS = {
       emptyAppsDescription: 'Create an app first, then return here to import a plan.',
       dialog: {
         title: 'Import Test Plan',
-        description: 'Choose an app, enter a plan name, and import a local plan JSON file or a pointcheck table (.xlsx / .csv).',
+        description: 'Choose an app, enter a plan name, import a plan JSON or pointcheck table (.xlsx / .csv) — or describe the check in one sentence and let the model write the table.',
       },
       fields: {
         name: 'Plan name',
         appId: 'App',
         file: 'Plan JSON / pointcheck (.xlsx, .csv) file',
+        words: 'Or say it in one sentence',
       },
+      hints: {
+        words: 'Sends one model request',
+      },
+      descriptions: {
+        words: 'The model turns this sentence into a pointcheck table, using the tables already in this project as its reference, and imports it through the same path as a file import. Typing here clears the file above. Download the generated table to fix it and import again.',
+      },
+      generatedTitle: 'Generated table imported',
+      generatedDescription: 'This generation cost {requests} model request(s) and {tokens} tokens. Download the table, fix the rows the model guessed, and import it again — the run judges what the table says.',
       placeholders: {
         name: 'For example Nearby people core coverage',
         appId: 'Select an app',
+        words: 'For example: check the silent install page and the volume page of this app',
       },
       errors: {
         invalidJson: 'The selected file is not a valid JSON object.',
@@ -190,6 +200,9 @@ export const enUS = {
         cancel: 'Cancel',
         submit: 'Import Plan',
         submitting: 'Importing...',
+        submitWords: 'Generate & Import',
+        generating: 'Generating...',
+        downloadTable: 'Download table',
         openPlan: 'Open plan',
       },
     },

@@ -32,6 +32,9 @@ COLUMN_ALIASES = {
 }
 
 CANONICAL_HEADER = ("编号", "模块", "目标页", "入口", "点检项", "操作步骤", "预期结果", "断言类型", "断言目标", "期望值", "提示")
+# CANONICAL_HEADER 的字段名写法（离线套件钉住两者一一对应）
+CANONICAL_FIELDS = ("case_id", "module", "page", "entry", "title", "procedure", "expected",
+                    "assert_type", "target", "expected_value", "hint")
 
 # 入口只许是动作名（android.settings.DISPLAY_SETTINGS）或组件名（包名/.Activity），不进 shell
 ENTRY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{1,119}(?:/\.?[A-Za-z][A-Za-z0-9_.$]{0,119})?$")

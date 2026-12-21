@@ -168,16 +168,26 @@ export const zhCN = {
       emptyAppsDescription: '请先创建一个 App，再回来导入计划。',
       dialog: {
         title: '导入测试计划',
-        description: '选择目标 App，填写 plan 名称，导入本地 plan JSON 文件，或直接选一张点检表（.xlsx / .csv）。',
+        description: '选择目标 App，填写 plan 名称，导入本地 plan JSON 文件或点检表（.xlsx / .csv）；也可以只写一句话，让模型现写一张表。',
       },
       fields: {
         name: 'Plan 名称',
         appId: 'App',
         file: 'Plan JSON / 点检表（.xlsx、.csv）文件',
+        words: '或：一句话说要点检什么',
       },
+      hints: {
+        words: '会发一次模型请求',
+      },
+      descriptions: {
+        words: '模型照着本项目已有的点检表把这句话写成一张表，再走和「选文件导入」完全相同的路径落库。填了这里会清掉上面选的文件；生成出来的表可以下载回去改，改完再导。',
+      },
+      generatedTitle: '已导入生成的表',
+      generatedDescription: '这次生成发了 {requests} 次模型请求、{tokens} token。建议下载这张表，把模型猜错的行改掉再导一次——跑起来判定看的就是表里的原文。',
       placeholders: {
         name: '例如：附近的人核心覆盖',
         appId: '请选择 App',
+        words: '例如：点检这个 App 的静默安装页和音量页',
       },
       errors: {
         invalidJson: '所选文件不是合法的 JSON 对象。',
@@ -190,6 +200,9 @@ export const zhCN = {
         cancel: '取消',
         submit: '导入计划',
         submitting: '导入中...',
+        submitWords: '生成并导入',
+        generating: '生成中（发模型请求）...',
+        downloadTable: '下载这张表',
         openPlan: '查看计划',
       },
     },

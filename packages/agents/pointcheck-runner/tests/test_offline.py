@@ -28,6 +28,7 @@ OUT = Path(tempfile.gettempdir()) / "pointcheck-tests"
 sys.path.insert(0, str(SRC))
 
 from pointcheck import check as check_mod  # noqa: E402
+from pointcheck import nl_table as nl_table_mod  # noqa: E402
 from pointcheck import plan as plan_mod  # noqa: E402
 from pointcheck import runner as runner_mod  # noqa: E402
 from pointcheck import table as table_mod  # noqa: E402
@@ -728,30 +729,46 @@ class TableGuardsTests(unittest.TestCase):
         self.assertTrue(any("主观行" in text for text in hinted["010"]), "010 的提示要落在提示列，不是期望值")
 
 
+def fake_import_plan(calls, kwargs):
+    """替上游 `PlanImportService` 记账并回一个够用形状的 plan：导入、生成两条路由共用。"""
+    calls.append(kwargs)
+    plan = SimpleNamespace(app_id=kwargs["app_id"], plan_id="plan_fake", name=kwargs["name"],
+                           source="plan_import", version="1",
+                           cases=[{} for _ in kwargs["raw_plan"]["cases"]])
+    return SimpleNamespace(plan=plan, plan_path="/tmp/plan_fake.json")
+
+
+def mount_pointcheck_router(import_plan, **router_kwargs):
+    """把点检路由挂到一个临时 client 上；导入和生成两条用例共用同一个装配。
+
+    `import_plan` 收的是 kwargs 字典且调用时才取，用例里换掉 `self._import_plan` 才生效。
+    """
+    sys.path.insert(0, str(PKG / "scripts"))
+    try:
+        import _bootstrap
+        _bootstrap.bootstrap_repo_paths()
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from pointcheck.table_import_api import build_table_import_router
+    except Exception:  # noqa: BLE001 - 没挂上 Munk 的 sys.path 就跳过，不拖累离线套件
+        return None
+    service = SimpleNamespace(import_plan=lambda **kwargs: import_plan(kwargs))
+    client = TestClient(FastAPI())
+    client.app.include_router(build_table_import_router(import_service=service, **router_kwargs))
+    return client
+
+
 class TableImportApiTests(unittest.TestCase):
     """页面「导入」吃 CSV 的那条路由：读得出来交给上游 importer，读不出来要说人话。"""
 
     def setUp(self):
-        sys.path.insert(0, str(PKG / "scripts"))
-        try:
-            import _bootstrap
-            _bootstrap.bootstrap_repo_paths()
-            from fastapi import FastAPI
-            from fastapi.testclient import TestClient
-            from pointcheck.table_import_api import build_table_import_router
-        except Exception:  # noqa: BLE001 - 没挂上 Munk 的 sys.path 就跳过，不拖累离线套件
-            self.skipTest("这条路由需要 Munk 仓库在 sys.path 上（含 fastapi）")
         self.calls = []
-        service = SimpleNamespace(import_plan=lambda **kwargs: self._import_plan(kwargs))
-        self.client = TestClient(FastAPI())
-        self.client.app.include_router(build_table_import_router(import_service=service))
+        self.client = mount_pointcheck_router(lambda kwargs: self._import_plan(kwargs))
+        if self.client is None:
+            self.skipTest("这条路由需要 Munk 仓库在 sys.path 上（含 fastapi）")
 
     def _import_plan(self, kwargs):
-        self.calls.append(kwargs)
-        plan = SimpleNamespace(app_id=kwargs["app_id"], plan_id="plan_fake", name=kwargs["name"],
-                               source="plan_import", version="1",
-                               cases=[{} for _ in kwargs["raw_plan"]["cases"]])
-        return SimpleNamespace(plan=plan, plan_path="/tmp/plan_fake.json")
+        return fake_import_plan(self.calls, kwargs)
 
     def _post(self, table, **kwargs):
         raw = table if isinstance(table, bytes) else table.encode("utf-8")
@@ -821,6 +838,178 @@ class TableImportApiTests(unittest.TestCase):
         self.assertEqual(normalized[0].case_id, "001")
         self.assertEqual(normalized[0].start_state.mode, "reset")
         self.assertEqual(normalized[0].source_metadata["page"], "显示")
+
+
+EXAMPLE_ENTRY = "com.fake.reader/.MainActivity"
+
+
+def csv_row(case_id, *, module="", page="", entry="", title="能打开", procedure="入口直达",
+            expected="页面显示“首页”", assert_type="", target="", expected_value="", hint=""):
+    """按我们的列顺序拼一行表，给生成侧的用例当"模型该吐出来的东西"。"""
+    values = {"case_id": case_id, "module": module, "page": page, "entry": entry, "title": title,
+              "procedure": procedure, "expected": expected, "assert_type": assert_type,
+              "target": target, "expected_value": expected_value, "hint": hint}
+    return ",".join(values[name] for name in table_mod.CANONICAL_FIELDS)
+
+
+class NlTableTests(unittest.TestCase):
+    """一两句话 → 表：锚点按 canonical 形状喂，本模块只判形状，语义一律留给 `parse_rows`。"""
+
+    def test_canonical_header_and_fields_agree(self):
+        self.assertEqual(tuple(table_mod.FIELD_LABELS[name] for name in table_mod.CANONICAL_FIELDS),
+                         table_mod.CANONICAL_HEADER, "生成时按字段名取值，字段名和表头错一位就整表错位")
+
+    def test_reference_tables_anchor_on_the_canonical_shape(self):
+        examples = nl_table_mod.reference_tables()
+        self.assertIn("settings.csv", [name for name, _ in examples], "仓里在用的表必须成为锚点")
+        for name, rows in examples:
+            self.assertEqual(rows[0], list(table_mod.CANONICAL_HEADER), name)
+            self.assertTrue(all(len(row) == len(rows[0]) for row in rows), name)
+            self.assertLessEqual(len(rows) - 1, nl_table_mod.ROWS_PER_EXAMPLE, name)
+
+    def test_aliased_table_is_remapped_before_the_model_sees_it(self):
+        rows = nl_table_mod._canonical_example(  # noqa: SLF001
+            [["用例编号", "检查项", "预期"], ["A1", "能连上WLAN", "页面显示“WLAN”"]])
+        self.assertEqual(rows[0], list(table_mod.CANONICAL_HEADER))
+        self.assertEqual(rows[1], ["A1", "", "", "", "能连上WLAN", "", "页面显示“WLAN”", "", "", "", ""])
+
+    def test_prompt_carries_the_rules_and_the_reference_tables(self):
+        examples = [("demo.csv", [list(table_mod.CANONICAL_HEADER), csv_row("001")])]
+        system, user = nl_table_mod.build_prompt("给 WLAN 设置写几行", examples=examples)
+        self.assertIn(f"每行 {len(table_mod.CANONICAL_HEADER)} 格", system)
+        self.assertIn("绝不编造一个入口", system, "入口只能照需求里给过的写法，不能靠模型想象")
+        self.assertIn("表 demo.csv", user)
+        self.assertIn("给 WLAN 设置写几行", user)
+
+    def test_reply_is_stripped_of_fence_echoed_header_and_bad_shapes(self):
+        reply = "```csv\n" + ",".join(table_mod.CANONICAL_HEADER) + "\n" + csv_row("001", entry=EXAMPLE_ENTRY) + "\n"
+        reply += "少一格\n```"
+        rows, warnings = nl_table_mod.rows_from_reply(reply)
+        self.assertEqual([row[0] for row in rows], ["001", "少一格"])
+        self.assertTrue(all(len(row) == len(table_mod.CANONICAL_HEADER) for row in rows), warnings)
+        self.assertTrue(any("表头" in item for item in warnings), warnings)
+        self.assertTrue(any("有 1 格" in item for item in warnings), warnings)
+
+    def test_generated_rows_round_trip_through_the_table_reader(self):
+        rows, _warnings = nl_table_mod.rows_from_reply(
+            csv_row("001", entry=EXAMPLE_ENTRY) + "\n" + csv_row("002", title="能看到安装包"))
+        requests, parse_warnings = table_mod.parse_rows([list(table_mod.CANONICAL_HEADER), *rows])
+        self.assertEqual([item.request_id for item in requests], ["001", "002"])
+        self.assertEqual(parse_warnings, [])
+        self.assertEqual(requests[0].entry, EXAMPLE_ENTRY)
+
+    def test_to_csv_is_the_table_the_page_downloads(self):
+        rows, _ = nl_table_mod.rows_from_reply(csv_row("001", entry=EXAMPLE_ENTRY))
+        text = nl_table_mod.to_csv(rows)
+        self.assertEqual(text.splitlines()[0], ",".join(table_mod.CANONICAL_HEADER))
+        self.assertEqual(table_mod.csv_rows(text)[1][3], EXAMPLE_ENTRY)
+
+    def test_long_generation_states_its_price(self):
+        reply = "\n".join(csv_row(f"{index:03d}") for index in range(1, nl_table_mod.COST_HINT_ROWS + 2))
+        rows, warnings = nl_table_mod.generate_rows(MockProvider([reply]), "把所有设置页都列一遍", examples=[])
+        self.assertEqual(len(rows), nl_table_mod.COST_HINT_ROWS + 1)
+        self.assertTrue(any("token" in item for item in warnings), warnings)
+
+    def test_words_and_rows_are_both_required(self):
+        with self.assertRaises(ValueError):
+            nl_table_mod.generate_rows(MockProvider([csv_row("001")]), "   ")
+        with self.assertRaises(ValueError):
+            nl_table_mod.generate_rows(MockProvider([""]), "看看首页", examples=[])
+
+
+class FromWordsApiTests(unittest.TestCase):
+    """`POST /v1/pointcheck/plans:from-words`：生成完仍走导入那条路，读不出一行就拒绝落库。"""
+
+    reply = "\n".join((csv_row("001", module="网络", page="WLAN", entry=EXAMPLE_ENTRY,
+                               title="WLAN 页能打开", expected="页面显示“WLAN”"),
+                       csv_row("002", module="网络", page="WLAN", title="能看到已保存的网络",
+                               expected="页面显示“已保存的网络”")))
+
+    def setUp(self):
+        self.calls = []
+        self.provider_responses = [self.reply]
+        self.channel_error = None
+        self.client = mount_pointcheck_router(lambda kwargs: self._import_plan(kwargs),
+                                              provider_factory=self._provider)
+        if self.client is None:
+            self.skipTest("这条路由需要 Munk 仓库在 sys.path 上（含 fastapi）")
+
+    def _provider(self):
+        if self.channel_error:
+            raise self.channel_error
+        return MockProvider(self.provider_responses), ["通道=脚本"]
+
+    def _import_plan(self, kwargs):
+        return fake_import_plan(self.calls, kwargs)
+
+    def _raise_missing_app(self, kwargs):
+        raise FileNotFoundError("app 'android-settings' not found")
+
+    def _post(self, **kwargs):
+        body = {"app_id": "android-settings", "words": "把 WLAN 相关的检查列一下"}
+        body.update(kwargs)
+        return self.client.post("/v1/pointcheck/plans:from-words", json=body)
+
+    def test_generated_table_lands_on_the_same_importer(self):
+        response = self._post(name="WLAN 点检")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["plan_id"], "plan_fake")
+        self.assertEqual(data["case_count"], 2)
+        self.assertEqual(data["warnings"][0], "通道=脚本", "通道说明要回给页面")
+        self.assertEqual(data["model_usage"], {"requests": 1})
+        self.assertEqual(data["table_csv"].splitlines()[0], ",".join(table_mod.CANONICAL_HEADER))
+        sent = self.calls[0]
+        self.assertEqual(sent["name"], "WLAN 点检")
+        self.assertEqual(sent["raw_plan"]["source"], table_plan_mod.PLAN_SOURCE)
+        self.assertEqual(sent["raw_plan"]["cases"][0]["case_id"], "001")
+        self.assertEqual(sent["raw_plan"]["cases"][0]["source_metadata"]["entry"], EXAMPLE_ENTRY)
+
+    def test_default_plan_name_counts_the_rows(self):
+        response = self._post()
+        self.assertEqual(self.calls[0]["name"], "一句话点检（2 行）")
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_channel_not_configured_is_a_readable_422(self):
+        self.channel_error = RuntimeError("配置里没有 base_url")
+        response = self._post()
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["error"]["code"], "model_channel_unavailable")
+        self.assertIn("base_url", response.json()["error"]["message"])
+        self.assertEqual(self.calls, [])
+
+    def test_model_call_failure_is_a_502(self):
+        self.provider_responses = []
+        response = self._post()
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertEqual(response.json()["error"]["code"], "model_call_failed")
+        self.assertEqual(self.calls, [])
+
+    def test_model_that_returns_nothing_is_a_readable_422(self):
+        self.provider_responses = [""]
+        response = self._post()
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["error"]["code"], "table_not_generated")
+        self.assertEqual(self.calls, [])
+
+    def test_rows_without_anything_to_judge_are_refused(self):
+        """生成了行却没有点检项和预期结果：落库只会是一串空壳 case，所以拒绝。"""
+        self.provider_responses = [csv_row("001", module="安装", title="", expected="")]
+        response = self._post()
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["error"]["code"], "table_empty")
+        self.assertEqual(self.calls, [])
+
+    def test_missing_app_stays_a_404(self):
+        self._import_plan = self._raise_missing_app
+        response = self._post()
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["error"]["code"], "app_not_found")
+
+    def test_empty_words_never_reaches_the_model(self):
+        response = self._post(words="   ")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.calls, [])
 
 
 class FetchRuntimeAssetsTests(unittest.TestCase):

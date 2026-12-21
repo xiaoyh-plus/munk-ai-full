@@ -73,10 +73,10 @@ export type PointcheckTableImportData = PlanImportData & {
   warnings?: string[]
 }
 
-type TableImportEnvelope = {
+type PointcheckEnvelope<T> = {
   ok?: boolean
   command?: string
-  data?: PointcheckTableImportData
+  data?: T
   error?: {
     code?: string
     message?: string
@@ -84,15 +84,16 @@ type TableImportEnvelope = {
   }
 }
 
-// 点检表（.csv / .xlsx）走我们挂在 serve 上的那条路由（LOCAL_PATCHES 的 P17）。它不在
-// openapi/local-api.json 这份快照里，生成的 client 类型没有这个 path，所以只能直接 fetch。
-export async function importPointcheckTable(request: PointcheckTableImportRequest): Promise<PointcheckTableImportData> {
-  const response = await fetch('/v1/pointcheck/plans:import-table', {
+// 点检那两条路由走我们挂在 serve 上的 router（LOCAL_PATCHES 的 P17/P21）。它们不在
+// openapi/local-api.json 这份快照里，生成的 client 类型没有这两个 path，所以只能直接 fetch；
+// 错误包络两条共用一份，别写出第二种说法。
+async function postPointcheck<T>(path: string, request: object): Promise<T> {
+  const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
   })
-  const body = await response.json().catch(() => null) as TableImportEnvelope | null
+  const body = await response.json().catch(() => null) as PointcheckEnvelope<T> | null
   if (response.ok && body?.data) {
     return body.data
   }
@@ -102,6 +103,25 @@ export async function importPointcheckTable(request: PointcheckTableImportReques
     details: body?.error?.details ?? undefined,
     status: response.status,
   })
+}
+
+export async function importPointcheckTable(request: PointcheckTableImportRequest): Promise<PointcheckTableImportData> {
+  return postPointcheck<PointcheckTableImportData>('/v1/pointcheck/plans:import-table', request)
+}
+
+export interface PointcheckWordsImportRequest {
+  app_id: string
+  words: string
+  name?: string
+}
+
+export type PointcheckWordsImportData = PointcheckTableImportData & {
+  table_csv?: string
+  model_usage?: Record<string, number>
+}
+
+export async function generatePointcheckPlan(request: PointcheckWordsImportRequest): Promise<PointcheckWordsImportData> {
+  return postPointcheck<PointcheckWordsImportData>('/v1/pointcheck/plans:from-words', request)
 }
 
 export async function getCaseDetail(appId: string, planId: string, caseId: string): Promise<CaseDetailData> {

@@ -537,8 +537,8 @@ def check_plugin_router_mounting() -> None:
     paths = {getattr(route, "path", "") for route in app.routes}
     check("P21 mount: the declared router comes back as mounted",
           "pointcheck_table" in mounted, f"mounted={mounted}")
-    check("P21 mount: POST /v1/pointcheck/plans:import-table is on the app",
-          "/v1/pointcheck/plans:import-table" in paths,
+    check("P21 mount: both table routes are on the app",
+          {"/v1/pointcheck/plans:import-table", "/v1/pointcheck/plans:from-words"} <= paths,
           sorted(path for path in paths if "pointcheck" in path))
     check("P21 entry point: the readiness route is declared by the installed package and mounted too",
           "pointcheck_readiness" in declared and "pointcheck_readiness" in mounted
@@ -581,11 +581,10 @@ def check_plugin_router_mounting() -> None:
 
     served = create_local_api_app(enable_mcp=False, start_recording_bridge=False)
     served_paths = [getattr(route, "path", "") for route in served.routes]
-    check("P21 on the real app the table route is reachable and the catch-all stays last",
-          "/v1/pointcheck/plans:import-table" in served_paths
+    check("P21 on the real app both table routes are reachable and the catch-all stays last",
+          {"/v1/pointcheck/plans:import-table", "/v1/pointcheck/plans:from-words"} <= set(served_paths)
           and served_paths[-1] == "/{path:path}",
           f"{len(served_paths)} routes, last={served_paths[-1] if served_paths else '<none>'}")
-
 
 
 def check_plan_run_progress() -> None:

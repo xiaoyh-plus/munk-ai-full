@@ -8,10 +8,12 @@ import UiButton from '@/shared/ui/UiButton.vue'
 import UiField from '@/shared/ui/UiField.vue'
 import UiInput from '@/shared/ui/UiInput.vue'
 import UiSelect from '@/shared/ui/UiSelect.vue'
+import UiTextarea from '@/shared/ui/UiTextarea.vue'
 import { LocalApiClientError } from '@/shared/api/client'
 import { translateErrorCode } from '@/shared/i18n/errorMessages'
 import { useAppsQuery } from '@/features/apps/queries/useAppsQuery'
 import { usePlanImportMutation } from '@/features/tests/queries/usePlanImportMutation'
+import { useTableFromWordsMutation } from '@/features/tests/queries/useTableFromWordsMutation'
 import { useTableImportMutation } from '@/features/tests/queries/useTableImportMutation'
 
 const props = defineProps<{
@@ -28,6 +30,7 @@ const router = useRouter()
 const appsQuery = useAppsQuery({})
 const importMutation = usePlanImportMutation()
 const tableImportMutation = useTableImportMutation()
+const fromWordsMutation = useTableFromWordsMutation()
 
 const planName = ref('')
 const appId = ref('')
@@ -37,6 +40,9 @@ const rawPlan = ref<Record<string, unknown> | null>(null)
 const tableFile = ref<{ fileName: string, tableB64: string } | null>(null)
 const tableWarnings = ref<string[]>([])
 const importedPlan = ref<{ appId: string, planId: string } | null>(null)
+const words = ref('')
+const generatedCsv = ref('')
+const modelUsage = ref<Record<string, number>>({})
 
 const apps = computed(() => appsQuery.data.value ?? [])
 const appOptions = computed(() => apps.value.map((item) => ({
@@ -56,21 +62,29 @@ const appsErrorMessage = computed(() => {
   }
   return String(error)
 })
+const usingWords = computed(() => words.value.trim().length > 0)
+const pending = computed(() => (
+  importMutation.isPending.value
+  || tableImportMutation.isPending.value
+  || fromWordsMutation.isPending.value
+))
 const submitDisabled = computed(() => (
   appsQuery.isFetching.value
-  || importMutation.isPending.value
-  || tableImportMutation.isPending.value
+  || pending.value
   || apps.value.length === 0
   || !planName.value.trim()
   || !appId.value.trim()
-  || (rawPlan.value == null && tableFile.value == null)
+  || (rawPlan.value == null && tableFile.value == null && !usingWords.value)
 ))
 const submitLabel = computed(() => {
   if (importedPlan.value) {
     return t('tests.import.actions.openPlan')
   }
-  if (importMutation.isPending.value || tableImportMutation.isPending.value) {
-    return t('tests.import.actions.submitting')
+  if (pending.value) {
+    return usingWords.value ? t('tests.import.actions.generating') : t('tests.import.actions.submitting')
+  }
+  if (usingWords.value) {
+    return t('tests.import.actions.submitWords')
   }
   return t('tests.import.actions.submit')
 })
@@ -84,6 +98,16 @@ watch(() => props.open, (open) => {
     return
   }
   resetForm()
+})
+
+// 表和一句话二选一：后填的把先填的清掉，免得界面看着像两件事、提交时只做了其中一件
+watch(usingWords, (active) => {
+  if (!active) {
+    return
+  }
+  rawPlan.value = null
+  tableFile.value = null
+  selectedFileName.value = ''
 })
 
 const TABLE_FILE_RE = /\.(csv|xlsx)$/i
@@ -101,6 +125,8 @@ async function handleFileChange(event: Event) {
   formError.value = null
   tableWarnings.value = []
   importedPlan.value = null
+  generatedCsv.value = ''
+  modelUsage.value = {}
   const input = event.target as HTMLInputElement | null
   const file = input?.files?.[0]
   if (!file) {
@@ -110,6 +136,7 @@ async function handleFileChange(event: Event) {
     return
   }
   selectedFileName.value = file.name
+  words.value = ''
   if (TABLE_FILE_RE.test(file.name)) {
     // 表怎么读、列名怎么认、入口合不合法都在后端 pointcheck.table 里，前端只负责把字节送过去
     try {
@@ -170,6 +197,10 @@ async function handleSubmit() {
     return
   }
   formError.value = null
+  if (usingWords.value) {
+    await submitFromWords()
+    return
+  }
   if (tableFile.value) {
     await submitTable(tableFile.value)
     return
@@ -211,6 +242,27 @@ async function submitTable(file: { fileName: string, tableB64: string }) {
   }
 }
 
+async function submitFromWords() {
+  try {
+    const result = await fromWordsMutation.mutateAsync({
+      app_id: appId.value.trim(),
+      words: words.value.trim(),
+      name: planName.value.trim(),
+    })
+    generatedCsv.value = result.table_csv ?? ''
+    modelUsage.value = result.model_usage ?? {}
+    const warnings = result.warnings ?? []
+    if (warnings.length > 0) {
+      importedPlan.value = { appId: result.app_id, planId: result.plan_id }
+      tableWarnings.value = warnings
+      return
+    }
+    await goPlan({ appId: result.app_id, planId: result.plan_id })
+  } catch (error) {
+    formError.value = describeError(error)
+  }
+}
+
 async function goPlan(target: { appId: string, planId: string }) {
   emit('close')
   await router.push(`/tests/plans/${encodeURIComponent(target.appId)}/${encodeURIComponent(target.planId)}`)
@@ -226,6 +278,20 @@ function describeError(error: unknown) {
   return String(error)
 }
 
+function downloadGeneratedTable() {
+  if (!generatedCsv.value) {
+    return
+  }
+  // 带 BOM：这张表多半要进 Excel 改，而 Excel 只认这种写法才不乱码（和后端模板同一份口径）
+  const blob = new Blob([`\ufeff${generatedCsv.value}`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${planName.value.trim() || 'pointcheck'}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
 function handleClose() {
   emit('close')
 }
@@ -238,6 +304,9 @@ function resetForm() {
   tableFile.value = null
   tableWarnings.value = []
   importedPlan.value = null
+  words.value = ''
+  generatedCsv.value = ''
+  modelUsage.value = {}
 }
 </script>
 
@@ -271,6 +340,28 @@ function resetForm() {
           </div>
         </UiField>
 
+        <UiField
+          :label="t('tests.import.fields.words')"
+          :hint="t('tests.import.hints.words')"
+          :description="t('tests.import.descriptions.words')"
+        >
+          <UiTextarea
+            v-model="words"
+            :rows="3"
+            :placeholder="t('tests.import.placeholders.words')"
+            :disabled="fromWordsMutation.isPending.value"
+          />
+        </UiField>
+
+        <AppEmptyState
+          v-if="generatedCsv"
+          :title="t('tests.import.generatedTitle')"
+          :description="t('tests.import.generatedDescription', {
+            requests: modelUsage.requests ?? 0,
+            tokens: modelUsage.total_tokens ?? 0,
+          })"
+        />
+
         <AppEmptyState
           v-if="appsErrorMessage"
           :title="t('tests.import.errorTitle')"
@@ -296,6 +387,9 @@ function resetForm() {
         />
 
         <div class="flex flex-wrap justify-end gap-3">
+          <UiButton v-if="generatedCsv" type="button" variant="secondary" @click="downloadGeneratedTable">
+            {{ t('tests.import.actions.downloadTable') }}
+          </UiButton>
           <UiButton type="button" variant="secondary" @click="handleClose">
             {{ t('tests.import.actions.cancel') }}
           </UiButton>
