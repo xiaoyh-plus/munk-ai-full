@@ -161,6 +161,11 @@ def parse_rows(rows: list[list[str]], *, target_package: str = "") -> tuple[list
                 warnings.append(f"第 {offset} 行断言类型不认识：{kind}（该行改为提取或模型判）")
             else:
                 sidecar = Assertion(kind=kind, target=values["target"], expected=values["expected_value"])
+        elif values["expected_value"]:
+            # 期望值只有配上断言类型才有人读；孤零零一格最常见的来历是这行少打一个逗号，右边的列整体左移
+            warnings.append(
+                f"第 {offset} 行填了「{FIELD_LABELS['expected_value']}」却没有「{FIELD_LABELS['assert_type']}」："
+                "这一格不会参与判定，检查该行是不是比表头少一列（内容整体左移了一格）")
         case_id = values["case_id"] or f"R{offset:03d}"
         if duplicate := seen_ids.get(case_id):
             warnings.append(

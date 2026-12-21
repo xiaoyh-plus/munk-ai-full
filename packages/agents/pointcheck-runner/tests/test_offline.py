@@ -704,6 +704,26 @@ class TableGuardsTests(unittest.TestCase):
         self.assertEqual(len(requests), 51)
         self.assertTrue(any("51 行" in item for item in warnings), warnings)
 
+    def test_orphan_expected_value_says_which_column_shifted(self):
+        # 少一个逗号时右边整体左移：提示落进"期望值"，而期望值没配断言类型就没人读——静默，所以必须报出来
+        header = ["编号", "模块", "目标页", "入口", "点检项", "操作步骤", "预期结果", "断言类型", "断言目标", "期望值", "提示"]
+        row = ["010", "显示", "显示", "android.settings.DISPLAY_SETTINGS", "排版不错位", "入口直达", "条目对齐", "", "", "", "只给人看的说明"]
+        self.assertEqual(table_mod.parse_rows([header, row])[1], [])
+        shifted = row[:9] + [row[10]]  # 少掉一格，说明挪到期望值
+        _, warnings = table_mod.parse_rows([header, shifted])
+        self.assertTrue(any("期望值" in item and "断言类型" in item and "少一列" in item for item in warnings), warnings)
+
+    def test_shipped_pointcheck_table_imports_without_warnings(self):
+        csv_path = PKG / "tables" / "settings.csv"
+        if not csv_path.exists():
+            self.skipTest("仓内点检表不在这台机器上")
+        requests, warnings = table_mod.parse_requests(csv_path.read_text(encoding="utf-8-sig"))
+        self.assertEqual(warnings, [], "点检表自己有列对不上的行时，报告里的期望值就是错位的")
+        self.assertEqual([item.request_id for item in requests],
+                         ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010"])
+        hinted = {item.request_id: item.hints for item in requests}
+        self.assertTrue(any("主观行" in text for text in hinted["010"]), "010 的提示要落在提示列，不是期望值")
+
 
 class TableImportApiTests(unittest.TestCase):
     """页面「导入」吃 CSV 的那条路由：读得出来交给上游 importer，读不出来要说人话。"""
