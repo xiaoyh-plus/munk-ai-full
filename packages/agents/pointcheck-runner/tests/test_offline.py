@@ -8,14 +8,17 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 PKG = Path(__file__).resolve().parents[1]
 SRC = PKG / "src"
@@ -818,6 +821,184 @@ class TableImportApiTests(unittest.TestCase):
         self.assertEqual(normalized[0].case_id, "001")
         self.assertEqual(normalized[0].start_state.mode, "reset")
         self.assertEqual(normalized[0].source_metadata["page"], "显示")
+
+
+class FetchRuntimeAssetsTests(unittest.TestCase):
+    """取件脚本的判据：缺件、版本不符、被 MUNK_ADB_PATH 盖过——每种都得红，且各自带一条能粘的命令。
+
+    全部离线：把 REPO 和落点换成临时目录，不联网、不碰真那份 detect.onnx。
+    """
+
+    def setUp(self):
+        sys.path.insert(0, str(PKG / "scripts"))
+        try:
+            import fetch_runtime_assets as fetch
+        except Exception:  # noqa: BLE001 - 脚本要 _bootstrap，仓不在 sys.path 上就跳过
+            self.skipTest("取件脚本需要仓内在 sys.path 上")
+        self.fetch = fetch
+        self.tmp = Path(tempfile.mkdtemp(prefix="pointcheck-assets-"))
+        self.adb = self.tmp / "android-adb" / "macos" / "platform-tools" / "adb"
+        self.archive = "platform-tools_r37.0.0-macos.zip"
+        for name, value in (("REPO", self.tmp),
+                            ("VERSION_CONFIG", self.tmp / "config" / "build" / "runtime-version.json"),
+                            ("layout_adb", lambda target: self.adb),
+                            ("_pinned_adb", lambda target: ("37.0.0", self.archive)),
+                            ("ADB_ROOT", self.tmp / "android-adb"),
+                            ("DOWNLOAD_DIR", self.tmp / "downloads"),
+                            ("_fetch_hint", lambda *extra: " ".join(("python", "fetch_runtime_assets.py", *extra)))):
+            original = getattr(fetch, name)
+            setattr(fetch, name, value)
+            self.addCleanup(setattr, fetch, name, original)
+        (self.tmp / "downloads").mkdir(parents=True, exist_ok=True)
+
+    def stub(self, name, value):
+        original = getattr(self.fetch, name)
+        setattr(self.fetch, name, value)
+        self.addCleanup(setattr, self.fetch, name, original)
+
+    def write_adb(self, revision):
+        self.adb.parent.mkdir(parents=True, exist_ok=True)
+        self.adb.write_text("")
+        (self.adb.parent / "source.properties").write_text(f"Pkg.Revision={revision}\n", encoding="utf-8")
+
+    def test_missing_layout_names_the_archive_and_a_pasteable_fetch(self):
+        ok, detail = self.fetch.check_adb("macos")
+        self.assertFalse(ok)
+        self.assertIn("缺 android-adb/macos/platform-tools/adb", detail)
+        self.assertIn(self.archive, detail)
+        self.assertIn("--only adb", detail)
+        self.assertIn("取件会先走国内镜像", detail, "缓存里没有归档时要说清第一源是镜像")
+
+    def test_no_suggestion_asks_the_operator_to_remember_a_flag(self):
+        """换一台机器没人记得参数，所以推荐命令里不许出现 --mirror：镜像优先写在源码里。"""
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                archive = self.tmp / "downloads" / self.archive
+                if cached:
+                    archive.write_bytes(b"zip")
+                else:
+                    archive.unlink(missing_ok=True)
+                self.assertNotIn("--mirror", self.fetch.check_adb("macos")[1])
+
+    def test_a_cached_archive_drops_the_source_note(self):
+        (self.tmp / "downloads" / self.archive).write_bytes(b"zip")
+        ok, detail = self.fetch.check_adb("macos")
+        self.assertFalse(ok)
+        self.assertIn("--only adb", detail)
+        self.assertNotIn("本地还没有", detail, "归档已在缓存里，别再提源的事")
+
+    def test_wrong_revision_fails_even_when_the_file_is_there(self):
+        self.write_adb("36.0.2")
+        ok, detail = self.fetch.check_adb("macos")
+        self.assertFalse(ok)
+        self.assertIn("Pkg.Revision 是 36.0.2", detail)
+        self.assertIn("--force", detail)
+
+    def test_env_override_of_the_pinned_adb_is_a_failure(self):
+        """这台机器取到位不等于用得上：resolver 先读 MUNK_ADB_PATH，指回本机 SDK 就绕开了钉版。"""
+        self.write_adb("37.0.0")
+        with mock.patch.dict(os.environ, {"MUNK_ADB_PATH": str(self.tmp / "sdk" / "adb")}):
+            ok, detail = self.fetch.check_adb("macos")
+        self.assertFalse(ok)
+        self.assertIn("unset", detail)
+
+    def test_pinned_layout_without_override_passes(self):
+        self.write_adb("37.0.0")
+        with mock.patch.dict(os.environ, {"MUNK_ADB_PATH": ""}):
+            ok, detail = self.fetch.check_adb("macos")
+        self.assertTrue(ok, detail)
+
+    def stub_fetch(self, install):
+        self.stub("_build_env", lambda: SimpleNamespace(install_android_platform_tools=install))
+        self.stub("_adb_pin", lambda config_path, target: SimpleNamespace(
+            version="37.0.0", url=str(config_path), sha256="a"))
+        self.stub("assert_mirror_matches_upstream", lambda target: ("37.0.0", "https://x"))
+
+    def test_a_successful_fetch_still_reports_the_override(self):
+        installed_path = self.adb
+        self.stub_fetch(lambda **kwargs: installed_path)
+        with mock.patch.dict(os.environ, {"MUNK_ADB_PATH": str(self.tmp / "sdk" / "adb")}):
+            ok, detail = self.fetch.fetch_adb(target="macos", force=False, mirror_only=False)
+        self.assertTrue(ok, detail)
+        self.assertIn("源 国内镜像", detail, "默认第一源是镜像")
+        self.assertIn("会让运行期用别的 adb", detail)
+
+    def test_the_default_order_is_mirror_then_official(self):
+        """镜像不通才兜官方：顺序写死在源码里，操作者不需要传任何参数。"""
+        tried = []
+
+        def install(**kwargs):
+            tried.append(Path(kwargs["pin"].url).name)
+            if len(tried) == 1:
+                raise RuntimeError("镜像下载失败")
+            return self.adb
+
+        self.stub_fetch(install)
+        ok, detail = self.fetch.fetch_adb(target="macos", force=False, mirror_only=False)
+        self.assertTrue(ok, detail)
+        self.assertEqual(tried, ["android-platform-tools-cn.json", "runtime-version.json"])
+        self.assertIn("国内镜像没取成", detail, "兜底成功也要说清第一源失败了")
+
+    def test_mirror_only_never_touches_the_official_source(self):
+        tried = []
+
+        def install(**kwargs):
+            tried.append(Path(kwargs["pin"].url).name)
+            raise RuntimeError("镜像下载失败")
+
+        self.stub_fetch(install)
+        with self.assertRaises(self.fetch.AssetError) as refused:
+            self.fetch.fetch_adb(target="macos", force=False, mirror_only=True)
+        self.assertEqual(tried, ["android-platform-tools-cn.json"], "官方源慢到不能等时才用这条")
+        self.assertIn("只用国内镜像", str(refused.exception))
+
+    def test_icon_model_check_is_sha_strict(self):
+        model = self.tmp / "detect.onnx"
+        self.stub("icon_model_path", lambda: model)
+        self.stub("_pinned_icon_model", lambda: {"sha256": hashlib.sha256(b"real").hexdigest(), "version": "2026-06-01"})
+        ok, detail = self.fetch.check_icon_model()
+        self.assertFalse(ok)
+        self.assertIn("NO_SUCHFILE", detail, "缺件的后果要说给操作者：run 会在 context prepare 报这个")
+        model.write_bytes(b"half a download")
+        self.assertFalse(self.fetch.check_icon_model()[0], "文件在但 sha 不符，不能当成已到位")
+        model.write_bytes(b"real")
+        ok, detail = self.fetch.check_icon_model()
+        self.assertTrue(ok, detail)
+        self.assertIn("2026-06-01", detail)
+
+    def test_mirror_refuses_a_pin_that_drifted_from_upstream(self):
+        try:
+            from munk.runtime_distribution import build_env  # noqa: F401 - 比对要用上游的读法
+        except Exception:  # noqa: BLE001
+            self.skipTest("这条需要 munk 依赖在 sys.path 上")
+
+        def pin(version, sha):
+            path = self.tmp / f"pin-{version}.json"
+            path.write_text(json.dumps({"android_platform_tools": {
+                "version": version, "platforms": {"macos": {"url": f"https://x/{self.archive}", "sha256": sha}}}}),
+                encoding="utf-8")
+            return path
+
+        self.stub("VERSION_CONFIG", pin("37.0.0", "a" * 64))
+        self.stub("MIRROR_CONFIG", pin("36.0.0", "b" * 64))
+        with self.assertRaises(self.fetch.AssetError) as refused:
+            self.fetch.assert_mirror_matches_upstream("macos")
+        self.assertIn("默认第一源", str(refused.exception))
+        self.stub("MIRROR_CONFIG", pin("37.0.0", "a" * 64))
+        self.assertEqual(self.fetch.assert_mirror_matches_upstream("macos")[0], "37.0.0")
+
+    def test_shipped_mirror_substitutes_only_the_url(self):
+        """镜像这份的全部作用是换下载站：版本和 sha256 必须继续和上游钉的一样，否则装出来的是旧 adb。"""
+        root = PKG.parents[2]
+        upstream = json.loads((root / "config" / "build" / "runtime-version.json").read_text(encoding="utf-8"))
+        mirror = json.loads((PKG / "config" / "android-platform-tools-cn.json").read_text(encoding="utf-8"))
+        up, cn = upstream["android_platform_tools"], mirror["android_platform_tools"]
+        self.assertEqual(cn["version"], up["version"])
+        self.assertEqual(set(cn["platforms"]), set(up["platforms"]))
+        for target, entry in up["platforms"].items():
+            self.assertEqual(cn["platforms"][target]["sha256"], entry["sha256"], target)
+            self.assertNotEqual(cn["platforms"][target]["url"], entry["url"], target)
+            self.assertNotIn("dl.google.com", cn["platforms"][target]["url"], target)
 
 
 class DemoRegressionTests(unittest.TestCase):

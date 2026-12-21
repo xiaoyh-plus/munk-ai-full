@@ -66,17 +66,9 @@ else
     show 必需 "munk 源码" 0 "$repo（$count 个 munk 项目）"
 fi
 
-# 3. adb（跑真机需要，离线评测不需要）
+# 3. adb 与运行期模型
 # PATH 上这份只喂我们的执行链；Munk 自己的设备列表走仓库内 android-adb/<os>/platform-tools/adb，
-# 那条查找不回退 PATH（src/munk/runtime_distribution/resolver.py:163-167），所以两个都要量。
-case "$(uname -s)" in
-    Darwin) adb_os=macos ;;
-    Linux) adb_os=linux ;;
-    *) adb_os=windows ;;
-esac
-munk_repo="${MUNK_REPO:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
-layout_adb="$munk_repo/android-adb/$adb_os/platform-tools/$( [ "$adb_os" = windows ] && echo adb.exe || echo adb )"
-
+# 那条查找不回退 PATH（src/munk/runtime_distribution/resolver.py:163-167）。
 if command -v adb >/dev/null 2>&1; then
     ver="$(adb version | sed -n 's/.*Version //p')"
     devices="$(adb devices | awk 'NR>1 && $2=="device"' | wc -l | tr -d ' ')"
@@ -85,11 +77,23 @@ else
     show 可选 adb 1 "找不到 adb" "只跑离线雏形评测可忽略；跑真机前装 Android platform-tools"
 fi
 
-if [ -x "$layout_adb" ]; then
-    show 可选 "adb 布局" 0 "$layout_adb（页面设备列表认的就是这份）"
+# 缺哪份件、版本对不对、有没有被 MUNK_ADB_PATH 盖过去——判据全在 fetch_runtime_assets.py 里，
+# 这个脚本只去问它，不在 shell 里再算一遍 sha 和 Pkg.Revision（那会变成第二份真相）。
+fetch_script="$(cd "$(dirname "$0")" && pwd)/fetch_runtime_assets.py"
+assets=""
+[ -f "$fetch_script" ] && assets="$("${py:-python3}" "$fetch_script" --check 2>&1)"
+if [ -z "$assets" ]; then
+    show 可选 "运行期产物" 1 "问不到 $fetch_script 的结论" \
+        "确认脚本在（$fetch_script），或直接把它的 --check 输出贴回来"
 else
-    show 可选 "adb 布局" 1 "仓库内没有 $layout_adb——PATH 上有 adb 也不够，/v1/devices 的 android 会落在 discovery_failures" \
-        "跑上游取件脚本：python scripts/device/download_android_platform_tools.py --version-config config/build/runtime-version.json --destination-root android-adb"
+    missing="$(printf '%s\n' "$assets" | grep -c '^\[FAIL\]')"
+    total="$(printf '%s\n' "$assets" | grep -c '^\[')"
+    if [ "$missing" = "0" ]; then
+        show 可选 "运行期产物" 0 "$total 项都在位（detect.onnx + 上游钉版 platform-tools，且没被 MUNK_ADB_PATH 盖过）"
+    else
+        show 可选 "运行期产物" 1 "$missing/$total 项没到位（setup.sh 装完包会自动取一次）" "照下面每项自带的命令修：缺件重取（adb 默认先走国内镜像），变量指错了就 unset"
+        printf '%s\n' "$assets" | grep '^\[' | sed 's/^/       /'
+    fi
 fi
 
 # 4. node（web-ui 报告页要它构建，录屏 sidecar 要它起 API）

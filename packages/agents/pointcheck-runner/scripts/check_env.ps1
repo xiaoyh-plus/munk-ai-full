@@ -92,16 +92,26 @@ if (-not $adb) {
     Show-Check "可选" "adb" $True "adb $adbVer，已授权设备 $devices 台"
 }
 
-# 4b. Munk 自己的设备列表读的是仓库内 android-adb\windows\platform-tools\adb.exe，
-# 那条查找不回退 PATH（src/munk/runtime_distribution/resolver.py:163-167），所以 PATH 上有 adb 不等于页面能列出设备。
-$layoutAdb = if ($found) { Join-Path (Resolve-Path $found).Path 'android-adb\windows\platform-tools\adb.exe' } else { $null }
-if (-not $layoutAdb) {
-    Show-Check "可选" "adb 布局" $False "还没定出源码根目录，无法查这条" "先给 -Repo 或 MUNK_REPO"
-} elseif (Test-Path $layoutAdb) {
-    Show-Check "可选" "adb 布局" $True "$layoutAdb（页面设备列表认的就是这份）"
+# 4b. 缺哪份件、版本对不对、有没有被 MUNK_ADB_PATH 盖过去——判据全在 fetch_runtime_assets.py 里，
+# 这个脚本只去问它，不在 PowerShell 里再算一遍 sha 和 Pkg.Revision（那会变成第二份真相）。
+# Munk 自己的设备列表读的是仓库内 android-adb\windows\platform-tools\adb.exe，那条查找不回退 PATH
+# （src/munk/runtime_distribution/resolver.py:163-167），所以 PATH 上有 adb 不等于页面能列出设备。
+$fetchScript = Join-Path $PSScriptRoot "fetch_runtime_assets.py"
+$assets = if ($py -and (Test-Path $fetchScript)) {
+    @((& $py $fetchScript --check 2>&1) -split "\r?\n" | Where-Object { $_ })
+} else { @() }
+if ($assets.Count -eq 0) {
+    Show-Check "可选" "运行期产物" $False "问不到 $fetchScript 的结论" "确认脚本在，或直接把它的 --check 输出贴回来"
 } else {
-    Show-Check "可选" "adb 布局" $False "仓库内没有 $layoutAdb——PATH 上有 adb 也不够，/v1/devices 的 android 会落在 discovery_failures" `
-        "跑上游取件脚本：python scripts\device\download_android_platform_tools.py --version-config config\build\runtime-version.json --destination-root android-adb"
+    $assetBad = @($assets | Where-Object { $_ -match '^\[FAIL\]' }).Count
+    $assetTotal = @($assets | Where-Object { $_ -match '^\[' }).Count
+    if ($assetBad -eq 0) {
+        Show-Check "可选" "运行期产物" $True "$assetTotal 项都在位（detect.onnx + 上游钉版 platform-tools，且没被 MUNK_ADB_PATH 盖过）"
+    } else {
+        Show-Check "可选" "运行期产物" $False "$assetBad/$assetTotal 项没到位（setup.ps1 装完包会自动取一次）" `
+            "照下面每项自带的命令修：缺件重取（adb 默认先走国内镜像），变量指错了就 unset `$env:MUNK_ADB_PATH"
+        $assets | Where-Object { $_ -match '^\[' } | ForEach-Object { Write-Host ("       {0}" -f $_) }
+    }
 }
 
 # 5. node（web-ui 报告页要它构建，录屏 sidecar 要它起 API）
