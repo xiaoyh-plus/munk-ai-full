@@ -60,6 +60,43 @@ const batchPresentation = computed(() => {
   }
 })
 const aggregateTokenUsage = computed(() => batchAggregate.value?.token_usage ?? null)
+const overallVerdict = computed(() => props.detail.verification_verdict ?? null)
+const verdictTiles = computed(() => [
+  { key: 'passed', verdict: 'passed' as const, label: t('runs.verdict.passed'), value: batchAggregate.value?.verdict_passed_children ?? 0 },
+  { key: 'failed', verdict: 'failed' as const, label: t('runs.verdict.failed'), value: batchAggregate.value?.verdict_failed_children ?? 0 },
+  { key: 'inconclusive', verdict: 'inconclusive' as const, label: t('runs.verdict.inconclusive'), value: batchAggregate.value?.verdict_inconclusive_children ?? 0 },
+  { key: 'unjudged', verdict: null, label: t('runDetail.batch.verdictPanel.unjudged'), value: batchAggregate.value?.verdict_absent_children ?? 0 },
+])
+// 执行进度收成一行：它只是"跑到哪"，和判定结论抢卡片位就会让人以为两个"失败"在互相打脸。
+const executionItems = computed(() => {
+  const aggregate = batchAggregate.value
+  const items: { key: string; label: string; value: string }[] = [
+    { key: 'total', label: batchPresentation.value.totalChildren, value: String(aggregate?.total_children ?? 0) },
+    {
+      key: 'completed',
+      label: t('runDetail.batch.execution.completed'),
+      value: String(aggregate?.completed_children ?? 0),
+    },
+  ]
+  if ((aggregate?.queued_children ?? 0) > 0) {
+    items.push({ key: 'queued', label: t('runDetail.batch.execution.queued'), value: String(aggregate?.queued_children ?? 0) })
+  }
+  if ((aggregate?.running_children ?? 0) > 0) {
+    items.push({ key: 'running', label: t('runDetail.batch.execution.running'), value: String(aggregate?.running_children ?? 0) })
+  }
+  items.push({ key: 'failed', label: t('runDetail.batch.execution.failed'), value: String(aggregate?.failed_children ?? 0) })
+  if (aggregate?.current_child_operation_id) {
+    items.push({
+      key: 'current',
+      label: batchPresentation.value.currentChild,
+      value: aggregate.current_child_title || currentChildIdentity(),
+    })
+  }
+  if (aggregateTokenUsage.value) {
+    items.push({ key: 'usage', label: t('runDetail.usage.kinds.total'), value: formatTokenCount(aggregateTokenUsage.value.total_tokens) })
+  }
+  return items
+})
 
 function formatTokenCount(value: number | null | undefined): string {
   return value == null ? '-' : new Intl.NumberFormat().format(value)
@@ -145,38 +182,34 @@ function currentChildIdentity() {
           </dd>
         </div>
       </dl>
-    <dl class="grid gap-3 md:grid-cols-3">
-      <div class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ batchPresentation.totalChildren }}</dt>
-        <dd class="text-sm text-text-primary">{{ batchAggregate?.total_children ?? 0 }}</dd>
-      </div>
-      <div class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ t('runDetail.batch.fields.completedChildren') }}</dt>
-        <dd class="text-sm text-text-primary">{{ batchAggregate?.completed_children ?? 0 }}</dd>
-      </div>
-      <div class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ t('runDetail.batch.fields.failedChildren') }}</dt>
-        <dd class="text-sm text-text-primary">{{ batchAggregate?.failed_children ?? 0 }}</dd>
-      </div>
-      <div class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ t('runDetail.batch.fields.queuedChildren') }}</dt>
-        <dd class="text-sm text-text-primary">{{ batchAggregate?.queued_children ?? 0 }}</dd>
-      </div>
-      <div class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ t('runDetail.batch.fields.runningChildren') }}</dt>
-        <dd class="text-sm text-text-primary">{{ batchAggregate?.running_children ?? 0 }}</dd>
-      </div>
-      <div class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ batchPresentation.currentChild }}</dt>
-        <dd class="break-all text-sm text-text-primary">
-          {{ batchAggregate?.current_child_title || currentChildIdentity() }}
+    <div class="grid gap-1">
+      <h3 class="text-base font-semibold text-text-primary">{{ t('runDetail.batch.verdictPanel.title') }}</h3>
+      <p class="text-sm text-text-secondary">{{ t('runDetail.batch.verdictPanel.description') }}</p>
+    </div>
+    <dl class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border-muted bg-surface-muted px-4 py-3" data-testid="verdict-panel">
+      <div class="flex items-center gap-2">
+        <dt class="axis-caption">{{ t('runDetail.batch.verdictPanel.conclusion') }}</dt>
+        <dd>
+          <AppBadge data-testid="verdict-conclusion" :tone="overallVerdict ? verdictTone(overallVerdict) : 'neutral'">
+            {{ overallVerdict ? t(`runs.verdict.${overallVerdict}`) : t('runDetail.batch.verdictPanel.unjudged') }}
+          </AppBadge>
         </dd>
       </div>
-      <div v-if="aggregateTokenUsage" class="grid gap-1 rounded-xl border border-border-muted bg-surface-muted p-4">
-        <dt class="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">{{ t('runDetail.usage.kinds.total') }}</dt>
-        <dd class="text-sm text-text-primary">{{ formatTokenCount(aggregateTokenUsage.total_tokens) }}</dd>
-      </div>
+      <dd class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span v-for="tile in verdictTiles" :key="tile.key" class="inline-flex items-center gap-1.5 text-sm text-text-secondary">
+          <strong class="verdict-count" :data-testid="`verdict-tile-${tile.key}`" :data-tone="tile.verdict ?? 'neutral'">{{ tile.value }}</strong>
+          <span>{{ tile.label }}</span>
+        </span>
+      </dd>
     </dl>
+    <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-text-secondary" data-testid="execution-line">
+      <span class="axis-caption">{{ t('runDetail.batch.execution.title') }}</span>
+      <span v-for="item in executionItems" :key="item.key" class="inline-flex items-center gap-2">
+        <span aria-hidden="true">·</span>
+        <span>{{ item.label }}</span>
+        <strong class="font-semibold text-text-primary">{{ item.value }}</strong>
+      </span>
+    </p>
 
     <div class="grid gap-1">
       <h3 class="text-base font-semibold text-text-primary">{{ batchPresentation.childRunsTitle }}</h3>
@@ -197,9 +230,11 @@ function currentChildIdentity() {
           <div class="flex flex-wrap items-center gap-2">
             <AppBadge>{{ item.position_label || item.position_index }}</AppBadge>
             <AppBadge v-if="item.run_type">{{ t(`runs.types.${item.run_type}`) }}</AppBadge>
-            <AppBadge :tone="statusTone(item.status)">{{ t(`runs.status.${item.status}`) }}</AppBadge>
+            <AppBadge v-if="!item.verification_verdict" :tone="statusTone(item.status)">
+              {{ t(`runs.status.${item.status}`) }}
+            </AppBadge>
             <AppBadge v-if="item.verification_verdict" :tone="verdictTone(item.verification_verdict)">
-              {{ t(`runs.verdict.${item.verification_verdict}`) }}
+              {{ t('runs.axes.verdict') }} · {{ t(`runs.verdict.${item.verification_verdict}`) }}
             </AppBadge>
           </div>
           <strong class="break-words text-base text-text-primary">{{ item.title || batchChildIdentity(item) }}</strong>
@@ -230,6 +265,30 @@ function currentChildIdentity() {
 </template>
 
 <style scoped>
+.axis-caption {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.verdict-count {
+  color: var(--text-primary);
+}
+
+.verdict-count[data-tone='success'] {
+  color: var(--status-success-text);
+}
+
+.verdict-count[data-tone='error'] {
+  color: var(--status-error-text);
+}
+
+.verdict-count[data-tone='warning'] {
+  color: var(--status-warning-text);
+}
+
 .tab-row,
 .raw-panel {
   display: grid;

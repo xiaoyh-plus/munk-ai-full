@@ -155,7 +155,7 @@ adb 那份走的是上游自己的下载逻辑：`scripts/bootstrap_standalone_d
 
 **这几条配置不是都要重启**：`runner_runtime` / `post_run` / `agents.judge.tool_budget` 是每次运行现读的（上游 `MachineCommandService._require_resolved_config` 每个操作都重新解析一遍配置文件，`load_config_context` 没有缓存），改了下一行就生效；只有 `recording_bridge.autostart` 在起服务那一刻读一次（`serve_command.py:115`）；改上游的 Python 源码同理，必须重启。**不用背这张表**——`GET /v1/pointcheck/readiness?fmt=text` 会逐项告诉你生效值和它是哪一类。挂载没生效时终端不会给你任何提示，用这几条判活：
 `GET /v1/devices` 返 200、`GET` 打开页面能看到设备、`GET /v1/pointcheck/readiness` 返 JSON（返 HTML 就是路由没挂上，被 UI catch-all 吞了）、跑一次
-`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-21 实跑 90 项 PASS、0 failure、8 条 INFO 只描述本机，一个 token 都不发）。
+`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-21 实跑 108 项 PASS、0 failure、8 条 INFO 只描述本机，一个 token 都不发）。
 
 想整份退回官方执行器做对照，把配置那行改成 `runtime_name: local` 再重启。想省掉我们规划那一发，
 起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`（这条仍是环境变量，我们的 provider 代码读它）。
@@ -290,6 +290,13 @@ curl -sS -X POST http://127.0.0.1:16888/v1/run/plan \
 请求体另有 `fail_fast`（默认 `false`，所以某一行判红仍会继续跑下一行；设 `true` 会在第一条 `verdict=failed` 后停下，
 `plan_execution_service.py:168`）。想中途止损只能取消父操作，而取消只在行与行之间被检查（`:131`）——当前那一行会跑完并烧掉它的 token。
 
+**跑完在页面上看两行数，别只看一行**（P23，2026-12-21）：父操作详情页第一行是 `判定结论`——总结论（父记录自己的 `verification_verdict`）
+加"通过 / 失败 / 待确认 / 未判定"四个桶；第二行是 `执行进度`——总 case 数 / 已完成 / 执行失败（排队中、运行中只在非零时出现），数的是流程走到哪。
+**两者不等价**：一行"跑完了但判官说不符期望"在 `执行进度` 里只让 `已完成 +1`，`执行失败` 仍是 0，只有 `判定结论` 那行会红。
+同一次整表实测：`已完成 8 / 执行失败 0` 与 `总结论 失败 / 5 通过 · 2 失败 · 1 待确认 · 0 未判定`。
+**胶囊只挂一颗**：有判官结论的地方（详情页头部、运行记录列表、子 case 行）只显示 `判定 · 失败`，不再并排挂一颗"已成功"——
+两颗同时亮会让人问"到底成没成"；没结论的（还在跑、已取消）才回落显示执行状态。口径抄的是上游单 case 摘要卡的 `RunSummaryPanel.summaryStatus`。
+
 ### B. 命令行单行：同一套执行链的对照，跑法与 A 一致但不经 HTTP
 
 ```powershell
@@ -306,13 +313,13 @@ app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由�
 # 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
 $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在 + 配置生效自检的判据 + 菜单收敛是否写死，90 项（0 failure，2026-12-21 实跑）
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P23 还在不在 + 配置生效自检的判据 + 菜单收敛是否写死 + 判定分桶，108 项（0 failure，2026-12-21 实跑）
 cd packages/agents/pointcheck-runner
 python -m unittest discover -s tests -t tests        # 141 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
-**2026-12-21 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 90 项 0 failure（夜里再跑是 7 条 INFO，那几条念的是本机状态）、`unittest` 141 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。检查项是随补丁长出来的（12-17 那轮 33 项 / 74 条，之后 P18–P21、配置生效自检、点检表少一列、菜单写死、一句话生成表、取件判据各加一批），**别拿文档里的数当基线**——跑一次脚本自己报，`print` 的就是判据。
+**2026-12-21 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 108 项 0 failure（8 条 INFO，那几条念的是本机状态）、`unittest` 141 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。检查项是随补丁长出来的（12-17 那轮 33 项 / 74 条，之后 P18–P23、配置生效自检、点检表少一列、菜单写死、一句话生成表、取件判据各加一批），**别拿文档里的数当基线**——跑一次脚本自己报，`print` 的就是判据。
 
 ### 读结果时的四条边界
 

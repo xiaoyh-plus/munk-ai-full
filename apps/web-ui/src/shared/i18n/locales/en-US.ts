@@ -1195,6 +1195,9 @@ export const enUS = {
       failed: 'Failed',
       inconclusive: 'Needs Review',
     },
+    axes: {
+      verdict: 'Verdict',
+    },
     phase: {
       planned: 'planned',
     },
@@ -1608,11 +1611,18 @@ export const enUS = {
           childLabel: 'Case',
         },
       },
-      fields: {
-        completedChildren: 'Completed',
-        queuedChildren: 'Queued',
-        runningChildren: 'Running',
-        failedChildren: 'Failed',
+      verdictPanel: {
+        title: 'Verdict',
+        description: 'What the judge concluded against the expected values. The line below is execution progress: a finished run is not necessarily passed.',
+        conclusion: 'Overall verdict',
+        unjudged: 'Unjudged',
+      },
+      execution: {
+        title: 'Execution',
+        completed: 'completed',
+        queued: 'queued',
+        running: 'running',
+        failed: 'execution failures',
       },
       emptyChildren: 'There are no child runs yet.',
       openChild: 'Open Child Run',

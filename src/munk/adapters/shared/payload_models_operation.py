@@ -189,6 +189,11 @@ class BatchRunAggregateData(BaseModel):
     cancelled_children: int = 0
     interrupted_children: int = 0
     completed_children: int = 0
+    # 上面几条数的是"流程走到哪"，下面几条数的是"判官怎么判"，两者互不等价。
+    verdict_passed_children: int = 0
+    verdict_failed_children: int = 0
+    verdict_inconclusive_children: int = 0
+    verdict_absent_children: int = 0
     current_child_operation_id: str | None = None
     current_child_plan_id: str | None = None
     current_child_case_id: str | None = None

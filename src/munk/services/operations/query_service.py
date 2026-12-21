@@ -59,7 +59,9 @@ class OperationQueryService:
             return build_error_result(command="runs_get", exc=cast(Exception, exc))
         children = self._operation_service.registry.list_child_operations(operation_id)
         aggregate = self._batch_aggregate_from_owner(record)
-        if aggregate is None and children:
+        if aggregate is not None and children:
+            aggregate = aggregate.model_copy(update=self._verdict_counts(children))
+        elif aggregate is None and children:
             aggregate = self._build_batch_aggregate(children)
         owner_children_preview = self._batch_children_preview_from_owner(record)
         children_preview = (
@@ -320,6 +322,25 @@ class OperationQueryService:
         )
 
     @staticmethod
+    def _verdict_counts(children: list[OperationRecord]) -> dict[str, int]:
+        counts = {
+            "verdict_passed_children": 0,
+            "verdict_failed_children": 0,
+            "verdict_inconclusive_children": 0,
+            "verdict_absent_children": 0,
+        }
+        for item in children:
+            if item.verification_verdict == "passed":
+                counts["verdict_passed_children"] += 1
+            elif item.verification_verdict == "failed":
+                counts["verdict_failed_children"] += 1
+            elif item.verification_verdict == "inconclusive":
+                counts["verdict_inconclusive_children"] += 1
+            else:
+                counts["verdict_absent_children"] += 1
+        return counts
+
+    @staticmethod
     def _build_batch_aggregate(children: list[OperationRecord]) -> BatchRunAggregateData:
         current = next((item for item in children if item.status == "running"), None)
         token_usage = merge_token_usages(token_usage_model_from_result_json(item.result_json) for item in children)
@@ -334,6 +355,7 @@ class OperationQueryService:
             completed_children=sum(
                 1 for item in children if item.status in {"succeeded", "failed", "cancelled", "interrupted"}
             ),
+            **OperationQueryService._verdict_counts(children),
             current_child_operation_id=current.operation_id if current is not None else None,
             current_child_plan_id=current.plan_id if current is not None else None,
             current_child_case_id=current.case_id if current is not None else None,

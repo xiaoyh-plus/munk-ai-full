@@ -173,9 +173,11 @@ function deviceLabel(deviceRef: string | null | undefined): string {
               <RouterLink class="text-sm font-semibold text-text-primary transition-colors hover:text-accent" :to="`/runs/${encodeURIComponent(item.operation_id)}`">
                 {{ displayRunTitle(item) }}
               </RouterLink>
-              <AppBadge :tone="statusTone(item.status)">{{ t(`runs.status.${item.status}`) }}</AppBadge>
+              <AppBadge v-if="!item.verification_verdict" :tone="statusTone(item.status)">
+                {{ t(`runs.status.${item.status}`) }}
+              </AppBadge>
               <AppBadge v-if="item.verification_verdict" :tone="verdictTone(item.verification_verdict)">
-                {{ t(`runs.verdict.${item.verification_verdict}`) }}
+                {{ t('runs.axes.verdict') }} · {{ t(`runs.verdict.${item.verification_verdict}`) }}
               </AppBadge>
               <AppBadge v-if="describePhase(item) === 'planned'" tone="warning">
                 {{ t('runs.phase.planned') }}

@@ -1110,6 +1110,81 @@ describe('RunDetailPage', () => {
     expect(wrapper.text()).not.toContain('Artifacts')
   })
 
+  it('shows a verdict panel that is separate from the execution counts', async () => {
+    detailState.value = {
+      ...detailState.value,
+      kind: 'run_plan',
+      run_type: 'plan_run',
+      case_id: null,
+      title: 'Run 4 cases in plan-1',
+      status: 'succeeded',
+      verification_verdict: 'failed',
+      is_batch: true,
+      batch_kind: 'single_plan_multi_case',
+      result: null,
+      aggregate: {
+        total_children: 4,
+        queued_children: 0,
+        running_children: 0,
+        succeeded_children: 4,
+        failed_children: 0,
+        cancelled_children: 0,
+        completed_children: 4,
+        verdict_passed_children: 3,
+        verdict_failed_children: 1,
+        verdict_inconclusive_children: 0,
+        verdict_absent_children: 0,
+        current_child_operation_id: null,
+        current_child_plan_id: null,
+        current_child_case_id: null,
+        current_child_title: null,
+      },
+      children_preview: [
+        {
+          operation_id: 'op-child-1',
+          kind: 'run_case',
+          run_type: 'case_run',
+          plan_id: 'plan-1',
+          case_id: 'case-1',
+          title: 'Case One',
+          status: 'succeeded',
+          verification_verdict: 'failed',
+          position_index: 1,
+          position_label: '1/4',
+          created_at: '2026-01-01T00:00:00Z',
+          started_at: '2026-01-01T00:00:01Z',
+          finished_at: '2026-01-01T00:00:05Z',
+          error_code: null,
+          error_message: null,
+        },
+      ],
+    }
+
+    const wrapper = mount(RunDetailPage, {
+      global: {
+        plugins: [i18n],
+      },
+    })
+
+    await flushPromises()
+
+    const panel = wrapper.get('[data-testid="verdict-panel"]')
+    expect(panel.text()).toContain('Overall verdict')
+    expect(panel.text()).toContain('Unjudged')
+    // 执行状态那排 failed_children=0，判定这格必须是另一个数
+    expect(wrapper.get('[data-testid="verdict-conclusion"]').text()).toBe('Failed')
+    expect(wrapper.get('[data-testid="verdict-tile-failed"]').text()).toBe('1')
+    expect(wrapper.get('[data-testid="verdict-tile-passed"]').text()).toBe('3')
+    // 有判官结论时不再并排挂一颗"已成功"：两枚胶囊同时亮会让人怀疑到底成没成
+    expect(wrapper.text()).toContain('Verdict · Failed')
+    expect(wrapper.text()).not.toContain('Succeeded')
+    // 执行进度收成一行，仍然报得出跑完了多少、有没有执行失败
+    const execution = wrapper.get('[data-testid="execution-line"]')
+    expect(execution.text()).toContain('Total cases')
+    expect(execution.text()).toContain('completed')
+    expect(execution.text()).toContain('execution failures')
+  })
+
   it('renders batch summary and child runs for parent operations', async () => {
     detailState.value = {
       ...detailState.value,

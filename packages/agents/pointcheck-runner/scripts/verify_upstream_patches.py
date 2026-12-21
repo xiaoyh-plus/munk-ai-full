@@ -753,6 +753,88 @@ def check_ui_entry_profile_is_hardcoded() -> None:
              ", ".join(sorted(stale)[:3]) + (" …" if len(stale) > 3 else ""))
 
 
+VERDICT_AGGREGATE_FIELDS = ("verdict_passed_children", "verdict_failed_children",
+                            "verdict_inconclusive_children", "verdict_absent_children")
+VERDICT_PANEL_SOURCE = "apps/web-ui/src/features/runs/components/RunParentDetailView.vue"
+VERDICT_DETAIL_SOURCE = "apps/web-ui/src/features/runs/pages/RunDetailPage.vue"
+VERDICT_LIST_SOURCE = "apps/web-ui/src/features/runs/pages/RunsPage.vue"
+VERDICT_API_SOURCE = "apps/web-ui/src/shared/api/operations.ts"
+VERDICT_SPEC_SOURCE = "apps/web-ui/src/features/runs/__tests__/RunDetailPage.spec.ts"
+VERDICT_LOCALES = ("apps/web-ui/src/shared/i18n/locales/zh-CN.ts", "apps/web-ui/src/shared/i18n/locales/en-US.ts")
+
+
+def check_plan_verdict_buckets() -> None:
+    """P23：plan 的「判定结论」和「执行状态」必须是两串数，不能共用一次计数。
+
+    上游原先只在父记录上写总结论，聚合体里只有执行状态（`failed_children` 数的是 `status == "failed"`）。
+    于是整表跑完 8 行、判官判了 2 行失败，页面那格照样写 0——"跑完了"被读成"通过了"。
+    所以这里钉四层：模型有这四个桶、计数函数真的按 verdict 分、两条读路径（自建聚合 / 父记录快照）都补了、
+    页面把两块分开渲染且中英文案都在。另外胶囊那一层也钉：同一行同时亮"已成功"和"失败"会让人以为
+    系统在自相矛盾，所以有判官结论时只挂判定那颗（沿用上游 `RunSummaryPanel.summaryStatus` 的取舍）。
+    全部离线，不发模型请求。
+    """
+    import types
+
+    from munk.adapters.shared.payload_models_operation import BatchRunAggregateData
+    from munk.services.operations.query_service import OperationQueryService
+
+    fields = BatchRunAggregateData.model_fields
+    check("P23: 聚合模型带四个判定桶，默认 0（老数据不填也不炸）",
+          all(name in fields and fields[name].default == 0 for name in VERDICT_AGGREGATE_FIELDS),
+          [name for name in VERDICT_AGGREGATE_FIELDS if name not in fields])
+
+    records = [types.SimpleNamespace(verification_verdict=verdict) for verdict in
+               ("passed", "passed", "failed", "inconclusive", None, "queued")]
+    counts = OperationQueryService._verdict_counts(records)
+    check("P23: 计数按判官结论分桶，没判定的和未知值落到 absent",
+          [counts[name] for name in VERDICT_AGGREGATE_FIELDS] == [2, 1, 1, 2], counts)
+    check("P23: 四个桶加起来等于子记录数（不多数也不漏数）",
+          sum(counts.values()) == len(records), f"{sum(counts.values())} vs {len(records)}")
+
+    query_src = source("src/munk/services/operations/query_service.py")
+    check("P23: 自己拼聚合的那条路把桶并进去了",
+          "**OperationQueryService._verdict_counts(children)" in query_src)
+    check("P23: 用父记录快照的那条路按现查的子记录重算桶",
+          "aggregate.model_copy(update=self._verdict_counts(children))" in query_src)
+
+    panel = source(VERDICT_PANEL_SOURCE)
+    check("P23: 页面渲染独立的判定面板，不与执行状态共用那一排",
+          'data-testid="verdict-panel"' in panel and 'data-testid="verdict-conclusion"' in panel
+          and "verdict-tile-" in panel)
+    check("P23: 总结论取父记录的 verification_verdict，不在前端重算",
+          "props.detail.verification_verdict" in panel)
+    check("P23: 执行进度收成一行，和判定面板分开的两个 testid",
+          'data-testid="execution-line"' in panel and 'data-testid="verdict-panel"' in panel)
+    for label, src_path, guard in (("父 run 头部", VERDICT_DETAIL_SOURCE, "!detail.verification_verdict"),
+                                   ("运行记录列表", VERDICT_LIST_SOURCE, "!item.verification_verdict"),
+                                   ("子 case 行", VERDICT_PANEL_SOURCE, "!item.verification_verdict")):
+        body = source(src_path)
+        check(f"P23: {label}有判官结论时只挂判定胶囊，不再并排挂一颗执行状态",
+              f'v-if="{guard}"' in body and "runs.axes.verdict" in body, Path(src_path).name)
+
+    api_src = source(VERDICT_API_SOURCE)
+    check("P23: 前端类型有这四个桶（沿用 P10：不为可选新字段重生成 openapi 快照）",
+          all(name in api_src for name in VERDICT_AGGREGATE_FIELDS)
+          and "GeneratedBatchRunAggregateData &" in api_src,
+          [name for name in VERDICT_AGGREGATE_FIELDS if name not in api_src])
+    for locale in VERDICT_LOCALES:
+        body = source(locale)
+        check(f"P23: {Path(locale).name} 有判定面板那三条文案",
+              "verdictPanel" in body and "conclusion" in body and "unjudged" in body)
+        check(f"P23: {Path(locale).name} 有轴名前和那一行执行进度的文案，旧的那排计数键已删干净",
+              "axes:" in body and "execution:" in body
+              and not any(key in body for key in
+                          ("completedChildren", "queuedChildren", "runningChildren", "failedChildren")))
+    spec = source(VERDICT_SPEC_SOURCE)
+    check("P23: 单测钉住「执行状态 0 失败、判定非 0 失败」这个分歧",
+          "verdict_failed_children" in spec and "verdict-tile-failed" in spec)
+    check("P23: 单测钉住「有结论时不再出现执行状态胶囊」",
+          "not.toContain('Succeeded')" in spec and "Verdict · Failed" in spec)
+
+    detail = BatchRunAggregateData(**{name: 1 for name in VERDICT_AGGREGATE_FIELDS})
+    info("P23: 聚合体序列化出来的判定键", sorted(k for k in detail.model_dump() if k.startswith("verdict_")))
+
+
 def check_no_launcher_left() -> None:
     """launcher 删干净了才算"起服务只剩官方入口"：任何还叫你去跑它的源码或文档都在这儿露出来。
 
@@ -792,6 +874,7 @@ def main() -> int:
     check_plugin_router_mounting()
     check_config_readiness_selfcheck()
     check_ui_entry_profile_is_hardcoded()
+    check_plan_verdict_buckets()
     check_no_launcher_left()
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0

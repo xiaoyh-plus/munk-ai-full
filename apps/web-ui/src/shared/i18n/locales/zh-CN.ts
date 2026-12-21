@@ -1204,6 +1204,10 @@ export const zhCN = {
       failed: '失败',
       inconclusive: '待确认',
     },
+    // 有判官结论时只报结论（和单 case 摘要卡同一规矩），胶囊上点明这根轴是"判定"，免得和"已成功"并排看不出到底成没成。
+    axes: {
+      verdict: '判定',
+    },
     phase: {
       planned: '仅完成 planning',
     },
@@ -1617,11 +1621,18 @@ export const zhCN = {
           childLabel: 'Case',
         },
       },
-      fields: {
-        completedChildren: '已完成',
-        queuedChildren: '排队中',
-        runningChildren: '运行中',
-        failedChildren: '失败数',
+      verdictPanel: {
+        title: '判定结论',
+        description: '判官按表里的期望值给出的结论，和下面那行执行进度不是一回事：跑完不等于通过。',
+        conclusion: '总结论',
+        unjudged: '未判定',
+      },
+      execution: {
+        title: '执行进度',
+        completed: '已完成',
+        queued: '排队中',
+        running: '运行中',
+        failed: '执行失败',
       },
       emptyChildren: '当前还没有子运行记录。',
       openChild: '打开子运行',

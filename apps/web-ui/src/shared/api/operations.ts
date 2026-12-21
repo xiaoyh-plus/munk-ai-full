@@ -2,7 +2,14 @@ import type { components, operations } from '../contracts/generated/local-api'
 import { client, unwrapData } from './client'
 
 export type OperationChildItemData = components['schemas']['OperationChildItemData']
-export type BatchRunAggregateData = components['schemas']['BatchRunAggregateData']
+type GeneratedBatchRunAggregateData = components['schemas']['BatchRunAggregateData']
+// P23 的按判定分桶：沿用 P10 的做法，不为新增可选字段重生成 openapi 快照。
+export type BatchRunAggregateData = GeneratedBatchRunAggregateData & {
+  verdict_passed_children?: number
+  verdict_failed_children?: number
+  verdict_inconclusive_children?: number
+  verdict_absent_children?: number
+}
 export type OperationChildrenData = components['schemas']['OperationChildrenData']
 export type OperationDetailData = components['schemas']['OperationDetailData']
 export type OperationListData = components['schemas']['OperationListData']

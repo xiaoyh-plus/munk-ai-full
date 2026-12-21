@@ -232,10 +232,12 @@ async function handleReproduce() {
       <template v-else-if="detail">
         <div class="badge-row">
           <AppBadge>{{ detail.run_type ? t(`runs.types.${detail.run_type}`) : detail.kind }}</AppBadge>
-          <AppBadge :tone="statusTone(detail.status)">{{ t(`runs.status.${detail.status}`) }}</AppBadge>
+          <AppBadge v-if="!detail.verification_verdict" :tone="statusTone(detail.status)">
+            {{ t(`runs.status.${detail.status}`) }}
+          </AppBadge>
           <AppBadge v-if="isCancelInProgress(detail)" tone="warning">{{ t('runs.status.cancelling') }}</AppBadge>
           <AppBadge v-if="detail.verification_verdict" :tone="verdictTone(detail.verification_verdict)">
-            {{ t(`runs.verdict.${detail.verification_verdict}`) }}
+            {{ t('runs.axes.verdict') }} · {{ t(`runs.verdict.${detail.verification_verdict}`) }}
           </AppBadge>
           <AppBadge v-if="detail.phase === 'planned'" tone="warning">{{ t('runs.phase.planned') }}</AppBadge>
         </div>
