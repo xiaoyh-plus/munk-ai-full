@@ -115,8 +115,9 @@ describe('HomePage', () => {
     expect(wrapper.text()).toContain('failed')
     expect(wrapper.text()).toContain('Recent Activity')
     expect(wrapper.text()).toContain('Quick Actions')
-    expect(wrapper.text()).toContain('Start Recording')
-    expect(wrapper.text()).toContain('Open Schedules')
+    // P16 的入口收敛写死在 shared/lib/uiProfile.ts 里：首页快捷操作只剩查看测试/打开运行记录
+    expect(wrapper.text()).not.toContain('Start Recording')
+    expect(wrapper.text()).not.toContain('Open Schedules')
     expect(wrapper.text()).not.toContain('Run Tests')
     expect(wrapper.text()).toContain('demo-app')
     expect(wrapper.text()).toContain('iPhone 16')

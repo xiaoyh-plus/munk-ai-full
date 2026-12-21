@@ -1,7 +1,7 @@
 # 运行环境前置条件
 
 点检工具链 = munk 源码（基线 v0.34.1）+ 本项目脚本。下表描述"能跑起来需要一台什么样的机器"，与具体是哪台电脑无关。
-换电脑时：拷源码 → 跑 `check_env` → 跑 `setup`（它 editable 装上全部本地 munk 包，含我们自己的那份，entry point 就是这么被登记的；只改过 `pyproject.toml` 的话重装这一个包即可：`pip install -e packages/agents/pointcheck-runner --no-deps`）→ `npm run build`（`apps/web-ui`，要浏览器页面的话）→ 填 profile 的 `config.yaml` → `munk serve --port 16888`。虚拟环境不可跨机器复制，必须重建。分步实验流程见包内 `README.md` 的"现在怎么实验这套系统"。
+换电脑时：拷源码 → 跑 `check_env` → 跑 `setup`（它 editable 装上全部本地 munk 包，含我们自己的那份，entry point 就是这么被登记的；只改过 `pyproject.toml` 的话重装这一个包即可：`pip install -e packages/agents/pointcheck-runner --no-deps`）→ `npm run build-only`（`apps/web-ui`，要浏览器页面的话；不带任何构建变量，菜单收敛在源码里）→ 填 profile 的 `config.yaml` → `munk serve --port 16888`。虚拟环境不可跨机器复制，必须重建。分步实验流程见包内 `README.md` 的"现在怎么实验这套系统"。
 
 ## 前置条件
 
@@ -66,11 +66,11 @@ bash scripts/setup.sh
 
 | 东西 | 在新机器上的来源 |
 |---|---|
-| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、110 条离线回归） | 在仓里，clone 就有 |
+| 我们的执行链（`packages/agents/pointcheck-runner/` 全部源码、表、fixtures、112 条离线回归） | 在仓里，clone 就有 |
 | 上游 P1–P21 补丁 + U1–U10 缺陷登记（`LOCAL_PATCHES.md`，含每条的 file:line 证据；P22 当天撤销） | 在仓里 |
 | `apps/web-ui` 前端源码与 `package-lock.json` | 在仓里 |
 | Python 虚拟环境 `.venv` | **不在**——跑 `setup.ps1`（先 `-DryRun`）重建 |
-| `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; VITE_MUNK_UI_ENTRIES=pointcheck npm run build`。**不带这个变量重建会得到上游的全量菜单**（P16 的入口收敛是构建期的开关，默认全开，为的是不改动上游那 5 条断言入口存在的用例） |
+| `apps/web-ui/node_modules` 与 `dist` | **不在**（都被 gitignore）——`npm install ; npm run build-only`。点检用不到的菜单（P16）写死在 `apps/web-ui/src/shared/lib/uiProfile.ts` 里，所以换机器**不必带任何构建变量**；以前那个 `VITE_MUNK_UI_ENTRIES=pointcheck` 开关 2026-12-21 已删（不带它的机器会得到全量菜单，正是它在 Windows 上被误读成"改动没生效"），恢复全量菜单改成改那个集合 |
 | 录屏 sidecar：`sidecars/recording-bridge-local/` 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | **不在**（前两个 gitignore，`server.bin` 是显式下载的）——**不用录屏就整段跳过**。要用按 `LOCAL_PATCHES.md`"运行期依赖"第 5 条三步走（npm install → tsc → `fetch-scrcpy-server 3.3.3`），P14 让它不再要求 pnpm。**node 没有配置键可指**：`_build_command` 只按起 serve 那个进程的 PATH 找 `pnpm`/`node`（我们加过 `MUNK_NODE_BIN` + `local.recording_bridge.node_bin` 那套三层查找，2026-12-18 撤销，见 P22），所以新机器要把 node 目录写进 **`~/.zshenv`**（实测非交互 `zsh -c` 读 `.zshenv`、不读 `.zshrc`）再重启 serve；找不到时点录屏报 503，原文就写着"只按起 serve 那个进程的 PATH 查找" |
 | 模型通道（base_url / model / api_key）与运行期配置：`local.runner_runtime.runtime_name: pointcheck`（P18）、`local.post_run.*`（P19）、`local.recording_bridge.autostart`（P20）、`local.agents.judge.tool_budget: 0`（P7），都在 profile 根的 `config/config.yaml`（Windows `%LOCALAPPDATA%\MunkAI\`；macOS `~/Library/Application Support/MunkAI/`） | **不在**，也不该进仓——新机器要手填一次。**少了 `runner_runtime.runtime_name` 这条，起服务后每行都会撞 P18 的 runtime 冲突**。手填完别靠眼看：起服务后跑一次 `check_env`，或直接开 `http://127.0.0.1:16888/v1/pointcheck/readiness?fmt=text`，它给的是**这个进程实际读到的生效值**（判据见上一条说明） |
 | A2 导入出来的 plan（`%LOCALAPPDATA%\MunkAI\assets\plans\android-settings\plan_*.json`） | **不在**——重跑 A2 即可（或页面「导入」直接选那张表，`.csv` / `.xlsx` 都吃，P17），但会得到一个**新的 plan_id** |
@@ -80,7 +80,7 @@ bash scripts/setup.sh
 | 设备授权（`unauthorized` → 手机上点允许） | **不在**——新机器的 adb 是新的客户端，必须重新授权 |
 
 10 分钟顺序：clone（**别加 `--depth 1`**）→ `checkout pointcheck-local` → `setup.ps1` → 填 config.yaml →
-`npm install && npm run build` → `check_env.ps1` → 给 adb：跑上游自带的取件脚本 `scripts/device/download_android_platform_tools.py --version-config config/build/runtime-version.json --destination-root android-adb`（**只跑这一条，不要建软链**）→
+`npm install && npm run build-only` → `check_env.ps1` → 给 adb：跑上游自带的取件脚本 `scripts/device/download_android_platform_tools.py --version-config config/build/runtime-version.json --destination-root android-adb`（**只跑这一条，不要建软链**）→
 **两样东西要落在 Local API 进程看得见的地方**（进程的环境是起的时候定死的，改完必须重启它）：node 目录要在那台机器**每次启动都生效**的 PATH 里（macOS 是 `~/.zshenv`，`.zshrc` 只管交互式 shell；Windows 用用户级环境变量），`munk` 这个命令本身要么先激活 `.venv` 要么写全路径——实测新开的终端里 `command -v munk` 是找不到的 →
 `munk serve --port 16888`（要用脚本省掉规划那一发就在此之前设 `MUNK_POINTCHECK_PROVIDER=script`）→
 **再跑一次 `check_env`**：这一次服务在跑，"配置生效"那条会替你把上面四个 key 和 node 的 PATH 一起核对掉（离线回归覆盖不到"装在进程里"的东西）→

@@ -93,8 +93,8 @@ powershell -ExecutionPolicy Bypass -File packages\agents\pointcheck-runner\scrip
 
 # 浏览器那条路的页面是静态产物，且 dist 被上游 gitignore 了，所以要自己建一次
 # 跳过这步不报错，只是 http://127.0.0.1:16888/ 返回 503 的 JSON（需要 Node ≥ 20）
-# VITE_MUNK_UI_ENTRIES=pointcheck 是 P16 的入口收敛开关（藏掉点检用不到的菜单），不给就是上游全量
-cd apps\web-ui ; npm install ; $env:VITE_MUNK_UI_ENTRIES = "pointcheck" ; npm run build ; cd ..\..
+# 点检用不到的菜单（P16）写死在 apps/web-ui/src/shared/lib/uiProfile.ts 里，构建不用再带任何变量
+cd apps\web-ui ; npm install ; npm run build-only ; cd ..\..
 ```
 
 分级前置条件与换机器已知约束在 [`ENVIRONMENT.md`](ENVIRONMENT.md)。
@@ -138,7 +138,7 @@ munk serve --port 16888
 
 **这几条配置不是都要重启**：`runner_runtime` / `post_run` / `agents.judge.tool_budget` 是每次运行现读的（上游 `MachineCommandService._require_resolved_config` 每个操作都重新解析一遍配置文件，`load_config_context` 没有缓存），改了下一行就生效；只有 `recording_bridge.autostart` 在起服务那一刻读一次（`serve_command.py:115`）；改上游的 Python 源码同理，必须重启。**不用背这张表**——`GET /v1/pointcheck/readiness?fmt=text` 会逐项告诉你生效值和它是哪一类。挂载没生效时终端不会给你任何提示，用这几条判活：
 `GET /v1/devices` 返 200、`GET` 打开页面能看到设备、`GET /v1/pointcheck/readiness` 返 JSON（返 HTML 就是路由没挂上，被 UI catch-all 吞了）、跑一次
-`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-18 加完配置自检实跑 77 项、0 failure、6 条 INFO 只描述本机，一个 token 都不发）。
+`python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py`（2026-12-21 实跑 90 项、0 failure、7 条 INFO 只描述本机，一个 token 都不发）。
 
 想整份退回官方执行器做对照，把配置那行改成 `runtime_name: local` 再重启。想省掉我们规划那一发，
 起服务之前 `$env:MUNK_POINTCHECK_PROVIDER = "script"`（这条仍是环境变量，我们的 provider 代码读它）。
@@ -274,13 +274,13 @@ app/case 命令重建，或者干脆走 A。它的价值是零 HTTP、复位由�
 # 假设备 + 脚本喂的模型响应，跑通"读表 → 规划校验 → 走位 → 断言 → 五态 → 报告"整链
 $env:PYTHONPATH = "packages/agents/pointcheck-runner/src"; $env:PYTHONIOENCODING = "utf-8"
 python -m pointcheck.cli demo                        # 六行 demo，报告落 out/demo/report.html
-python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在 + 配置生效自检的判据，77 项（0 failure，2026-12-18 实跑）
+python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 上游 P1–P21 还在不在 + 配置生效自检的判据 + 菜单收敛是否写死，90 项（0 failure，2026-12-21 实跑）
 cd packages/agents/pointcheck-runner
-python -m unittest discover -s tests -t tests        # 110 条
+python -m unittest discover -s tests -t tests        # 112 条
 ```
 
 C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度不动。
-**2026-12-18 在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 77 项 0 failure（6 条 INFO）、`unittest` 110 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。早前 12-17 那轮是 33 项 / 74 条，差额是 P18–P21（拆掉 serve 脚本后新增的检查）和这期间补的用例；同一天为录屏加过 node 查找配置（P22），当天撤销，检查项也随之减回去；再加 6 项 / 7 条是配置生效自检那条路由（判据在服务端，check_env 只问不判）。
+**2026-12-21 上午在这台 macOS 上三条都实跑过**：`demo` 六行出 `out/demo/report.html`、`verify_upstream_patches.py` 90 项 0 failure（7 条 INFO）、`unittest` 112 条全绿（bash 版命令同 README 顶部那段，把 `powershell` 块换成 `source .venv/bin/activate`）。检查项是随补丁长出来的（12-17 那轮 33 项 / 74 条，之后 P18–P21、配置生效自检、点检表少一列、菜单写死各加一批），**别拿文档里的数当基线**——跑一次脚本自己报，`print` 的就是判据。
 
 ### 读结果时的四条边界
 
@@ -340,10 +340,12 @@ C 里的"模型调用 N 次"是脚本命中次数，不是真实请求，额度�
 3 passed / 2 inconclusive / 0 failed，**22,191 token、12 次请求、3 分 42 秒（约 45 s 一行）**；五条子操作各自重建设备会话、各自落 5 张 `screenshots/raw`、
 children 全为 0（P11/P12 在 plan 子 case 路径上同样封住）；010 那行这次跑在 `_fold` 修复之后，`local_reason` 写的是"模型判定 实际 仅提供文字列表……"而不是自相矛盾的"本地断言全部通过"。
 003 判 `inconclusive` 是**表自己的语义不一致**：点检项写"能看到设备名"、预期结果只断言页面上有"蓝牙"两字，judge 直接指出两者不是一回事——按"对不上先改那一行"处理，改表不动代码。
-**同日 P16 的入口收敛在浏览器里实测过**（`VITE_MUNK_UI_ENTRIES=pointcheck` 重建 `dist`）：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩两项，设备页卡片的「录屏」按钮与「创建测试计划」下拉里的「新建」都收掉，而 `http://127.0.0.1:16888/recording` 直达仍能打开录制工作台——**藏入口，没删功能**。`npx vitest run`（不带 env）= 169 passed / 2 failed，那两条红灯在 HEAD 的独立 worktree 里同样失败，是基线既有问题。
+**P16 的入口收敛 12-18 在浏览器里实测过，2026-12-21 上午改成写死**（一开始是 `VITE_MUNK_UI_ENTRIES=pointcheck` 的构建开关，后来按要求去掉开关、隐藏集直接写在 `apps/web-ui/src/shared/lib/uiProfile.ts`，因为 `dist` 不进仓、换一台不带这个变量构建的机器就又看到全量菜单——那台 Windows 机器上就是这么被读成"改动没提交"的）：侧边栏只剩 首页看板/设备/测试/运行记录/设置，首页快捷操作只剩两项，设备页卡片的「录屏」按钮与「创建测试计划」下拉里的「新建」都收掉，而 `http://127.0.0.1:16888/recording` 直达仍能打开录制工作台——**藏入口，没删功能**。写死后 `npx vitest run` = 172 passed / 2 failed（改的是上游 `AppShell.spec.ts` 三条、`HomePage.spec.ts` 两条入口断言的口径，那两条红在 HEAD 的独立 worktree 里同样失败，是基线既有问题）。这件事本身由 `check_ui_entry_profile_is_hardcoded()` 钉住：集合硬编码、`apps/web-ui` 全工程搜不到那个变量、四个 `isEntryPointShown` 调用点还在、两个上游用例的口径和隐藏集一致；`dist` 只报 INFO（它不进仓，一台新机器上根本没有；而"打包后搜不搜得到某个串"在 Vite 的 define 折叠下恒真，钉不住东西）。
 **同日 P17：页面里直接选一张表就出 plan**（`tables/settings.csv` 那 10 行 → `plan_20261218073029_a3a7e51c`，落库文件里 `source_metadata` 带着 `entry/assert_type/assert_target`，010 那种主观行只有 `page/row_no/fingerprint`；导入后自动跳 plan 详情页）。
 **同日补上 `.xlsx`（零依赖自研读取，没装 openpyxl）**：用 openpyxl 独立造一份真 OOXML（第 1 行合并大标题 + 第 2 行表头 + 单元格内换行 + 多余的「说明」sheet）从页面选进去 → `plan_20261218080645_3eb0c346`，10 条 case，弹窗原样回显"表头在第 2 行，之前 1 行按标题跳过"，读完警告才让跳转。
-畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件 **110 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
+畸形表的兜底也在真路由上逐条打过（12 种表）：表头认不出来 → 422 `table_header_not_found`；尾部"备注：本表由测试组提供"、点检项空、编号重复、≥50 行 → 200 + 点名 `warnings`。改这轮之前这些表会静默导出空壳 plan。空表报 422 `table_not_readable`、UTF-16 表报 422 `table_encoding_unsupported` 都在真实服务上验过回话。离线套件 **112 条全绿**（P17 累计新增 29 条：xlsx 四类取值、稀疏列、坏 zip、带 DTD 的 part、第三方产出的表、六种畸形表兜底、路由三态），`npm run type-check` 退出码 0，`npx vitest run` = **172 passed / 2 failed**（还是那两条基线红灯，P17 自带的 3 条表用例在内）。
+**少一列这一种是 12-18 夜里补的**：`tables/settings.csv` 的 010 行自己就少打了一个逗号，"提示"整格挪到了"期望值"，而期望值没配断言类型根本没人读（`Assertion` 只在断言类型合法时才建）——错得静默，所以解析器现在遇到"有期望值、无断言类型"的行会点名"该行可能比表头少一列、内容整体左移了一格"，表也补回 11 格。两条用例钉住改好的表导入零警告、少一格必须报。
+**同日 21:38 第一次跑完整张 8 行表**（`plan_20261218085823_8389d0cb`，官方 serve，`op_20261218133834_a93edcf4`）：`run_plan` `succeeded`，8 条子 case = **5 passed（001/002/004/005/006）/ 2 failed（003、009）/ 1 inconclusive（010，设计如此）**，4 分 37 秒、约 31,362 token（逐行 3.0k–4.5k，009 那行死在输入通道所以没记账）。003 仍是那条语义不一致：点检项写"能看到设备名"、预期结果只断言页面上有"蓝牙"两字，judge 原话指出"属于弱校验，未覆盖核心业务需求"——按"对不上先改那一行"处理，改表不动代码。009 的 `judge_reason` 是 `adb 失败(255) ... InputShellCommand.sendText NullPointerException`，就是等 uiautomator2 输入通道那一件。**这张 `report.json` 里没有任何 token 字段**（`totals` 只有 case 计数），单价仍要逐行去 run 目录的 `result.json` 看——#26 那条残缺没修。
 
 未验证：`order_for_reuse` 那条接屏优化在真机上仍未验过（**而且它在整表跑法里不生效**——plan 的每条子操作各自起一台设备会话，
 `running/operation_service.py:112-190` 建子操作时 `requires_device=False`、`services/running/runtime_host.py:121-132` 在每条子操作里重新 open，12-18 那发也确实是每行都从复位开始）；

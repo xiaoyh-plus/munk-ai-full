@@ -4,7 +4,9 @@ The run-parameterisation patches are verified by calling the patched function di
 synthetic request instead of running a case; the device-discovery patch is verified with stub
 factories, so no device and no sidecar is touched. The P18-P21 seams are verified against the
 config schema, the installed entry points, and the real source files — after the serve launcher
-went away there is nothing of ours left to import.
+went away there is nothing of ours left to import. P16 (the trimmed menu) is verified at source
+level only: the built `dist` is gitignored, so a check on the bundle would describe this machine
+rather than the repo.
 
 Lines marked `INFO` describe this machine (the profile config, the built sidecar). They are printed
 for context and never fail the run, so a fresh clone without a config file still passes.
@@ -679,6 +681,79 @@ def check_config_readiness_selfcheck() -> None:
               f"守卫串={marker}")
 
 
+UI_HIDDEN_ENTRIES = ("schedules", "recording", "apps", "cloud", "ai-plan-creation")
+UI_PROFILE_SOURCE = "apps/web-ui/src/shared/lib/uiProfile.ts"
+# P16 跟着改口径的上游用例：值 False = 这一行现在断言的是"入口不在"，True = 仍在
+UI_SPEC_POLARITY = {
+    "apps/web-ui/src/app/__tests__/AppShell.spec.ts": [
+        ("Recording", False), ("Schedules", False), ("New", False), ("Import", True)],
+    "apps/web-ui/src/features/home/__tests__/HomePage.spec.ts": [
+        ("Start Recording", False), ("Open Schedules", False)],
+}
+UI_ENTRY_CALL_SITES = (
+    "apps/web-ui/src/app/shell/navigation.ts",
+    "apps/web-ui/src/features/home/pages/HomePage.vue",
+    "apps/web-ui/src/features/devices/pages/DevicesPage.vue",
+    "apps/web-ui/src/features/tests/components/TestsShellActions.vue",
+)
+
+
+def check_ui_entry_profile_is_hardcoded() -> None:
+    """P16：菜单收敛的真相只有源码里那一个集合，构建变量必须彻底消失。
+
+    上一版靠 `VITE_MUNK_UI_ENTRIES=pointcheck npm run build` 开关，而 `dist` 和 `node_modules` 都不进仓——
+    换台机器不带这个变量重跑 build 就默默回到全量菜单，2026-12-18 在 Windows 上正是这样被读成"改动没提交"。
+    所以这里钉三件事：集合硬编码在 uiProfile.ts、整个 web-ui 工程里没有那个变量、四个调用点还连着它。
+    产物（`dist`）只报 INFO：没有它页面本来就 503，而"打包后搜不搜得到某个串"在 Vite 的 define 折叠下恒真，
+    钉不住任何东西。
+    """
+    profile = source(UI_PROFILE_SOURCE)
+    check("P16: 隐藏集写死在 uiProfile.ts 里",
+          all(f"'{name}'" in profile for name in UI_HIDDEN_ENTRIES)
+          and "export function isEntryPointShown" in profile,
+          [name for name in UI_HIDDEN_ENTRIES if f"'{name}'" not in profile])
+    check("P16: uiProfile.ts 不再读任何构建变量",
+          "import.meta.env" not in profile and "VITE_MUNK_UI_ENTRIES" not in profile)
+
+    web_ui = REPO / "apps" / "web-ui"
+    strays: list[str] = []
+    for path in web_ui.rglob("*"):
+        relative = path.relative_to(web_ui)
+        if not path.is_file() or {"node_modules", "dist", ".git"} & set(relative.parts):
+            continue
+        if path.suffix not in {".ts", ".tsx", ".vue", ".js", ".mjs", ".cjs", ".json"} and not path.name.startswith(".env"):
+            continue
+        if "VITE_MUNK_UI_ENTRIES" in path.read_text(encoding="utf-8", errors="ignore"):
+            strays.append(str(Path("apps/web-ui") / relative))
+    check("P16: web-ui 工程里没有残留的开关引用（配置、脚本、源码）", not strays, f"strays={strays}")
+
+    for site in UI_ENTRY_CALL_SITES:
+        body = source(site)
+        check(f"P16: {Path(site).name} 仍然走 uiProfile 这个开关",
+              "from '@/shared/lib/uiProfile'" in body and "isEntryPointShown(" in body)
+
+    for spec, expectations in UI_SPEC_POLARITY.items():
+        for name, should_show in expectations:
+            call = f"toContain('{name}')"
+            lines = [line.strip() for line in source(spec).splitlines() if call in line]
+            check(f"P16: {Path(spec).name} 里「{name}」的用例口径是"
+                  f"{'仍在' if should_show else '不在'}",
+                  len(lines) == 1 and (("not." in lines[0]) is not should_show), lines)
+
+    dist = web_ui / "dist" / "index.html"
+    if not dist.exists():
+        info("P16: web-ui 产物", "未构建（http://127.0.0.1:16888/ 会返回 503 的 JSON）")
+        return
+    stale = [str(Path("apps/web-ui") / path.relative_to(web_ui))
+             for path in web_ui.rglob("*")
+             if path.is_file() and path.suffix in {".ts", ".vue"} and "node_modules" not in path.parts
+             and path.stat().st_mtime > dist.stat().st_mtime]
+    info("P16: 产物比源码旧的文件数", len(stale))
+    if stale:
+        info("P16: 页面还是改动前的菜单，重建一次",
+             ", ".join(sorted(stale)[:3]) + (" …" if len(stale) > 3 else ""))
+
+
 def check_no_launcher_left() -> None:
     """launcher 删干净了才算"起服务只剩官方入口"：任何还叫你去跑它的源码或文档都在这儿露出来。
 
@@ -717,6 +792,7 @@ def main() -> int:
     check_recording_bridge_autostart()
     check_plugin_router_mounting()
     check_config_readiness_selfcheck()
+    check_ui_entry_profile_is_hardcoded()
     check_no_launcher_left()
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0
