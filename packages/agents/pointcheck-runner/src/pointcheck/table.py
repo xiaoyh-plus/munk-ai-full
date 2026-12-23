@@ -32,7 +32,7 @@ COLUMN_ALIASES = {
 }
 
 CANONICAL_HEADER = ("编号", "模块", "目标页", "入口", "点检项", "操作步骤", "预期结果", "断言类型", "断言目标", "期望值", "提示")
-# CANONICAL_HEADER 的字段名写法（离线套件钉住两者一一对应）
+# CANONICAL_HEADER 的字段名写法（单测钉住两者一一对应）
 CANONICAL_FIELDS = ("case_id", "module", "page", "entry", "title", "procedure", "expected",
                     "assert_type", "target", "expected_value", "hint")
 

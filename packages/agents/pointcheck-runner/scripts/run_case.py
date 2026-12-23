@@ -1,6 +1,6 @@
 """Run one pointcheck case through Munk's CLI and report verdict + token cost.
 
-Per-row budget comes from the table itself (LOCAL_PATCHES P6); the child's Chinese
+Per-row budget comes from the table itself (LOCAL_PATCHES P1); the child's Chinese
 output needs UTF-8 on a GBK console.
 
     python packages/agents/pointcheck-runner/scripts/run_case.py --app-id android-settings --plan-id smoke --case-id 001
@@ -122,7 +122,7 @@ def main() -> int:
 
     table_budget = read_case_budget(args.assets_root, args.app_id, args.plan_id, args.case_id)
     if table_budget:
-        # P6 makes the row's own budget authoritative, so the flags below only serve
+        # P1 makes the row's own budget authoritative, so the flags below only serve
         # rows that declare nothing.
         if args.max_steps is not None or args.max_seconds is not None:
             print("note: --max-steps/--max-seconds ignored, this row declares budget in the table")

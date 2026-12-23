@@ -84,7 +84,7 @@ type PointcheckEnvelope<T> = {
   }
 }
 
-// 点检那两条路由走我们挂在 serve 上的 router（LOCAL_PATCHES 的 P17/P21）。它们不在
+// 点检那两条路由走我们挂在 serve 上的 router（LOCAL_PATCHES 的 P8/P11）。它们不在
 // openapi/local-api.json 这份快照里，生成的 client 类型没有这两个 path，所以只能直接 fetch；
 // 错误包络两条共用一份，别写出第二种说法。
 async function postPointcheck<T>(path: string, request: object): Promise<T> {

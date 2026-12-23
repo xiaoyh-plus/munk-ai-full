@@ -277,6 +277,7 @@ pythonpath = [
   "packages/agents/review-agent-runtime-local/src",
   "packages/shared/perception-api/src",
   "packages/shared/perception-sdk-full/src",
+  "packages/agents/pointcheck-runner/src",
 ]
 testpaths = [
   "tests",
@@ -302,4 +303,5 @@ testpaths = [
   "packages/shared/knowledge-api/tests",
   "packages/shared/shared-tools-api/tests",
   "packages/agents/plan-agent-runtime-local/tests",
+  "packages/agents/pointcheck-runner/tests",
 ]

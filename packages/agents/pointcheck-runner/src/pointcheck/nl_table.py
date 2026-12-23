@@ -2,7 +2,7 @@
 
 为什么不做一条"自然语言 → plan"的直路：plan 的形状由表决定（`table_plan.to_case` 往 `source_metadata` 里写
 entry / assert_type / assert_target，我们的执行器只认这一套），再来一条生成路径就是再来一份真相。这里只把话
-变成**表**，剩下的一律走 P17 那条已经跑通的路（同一份 `parse_rows` 校验、同一个 `PlanImportService` 落库）。
+变成**表**，剩下的一律走 P8 那条已经跑通的路（同一份 `parse_rows` 校验、同一个 `PlanImportService` 落库）。
 
 参考表是运行时现读 `tables/*.csv` 的：用户自己加进 `tables/` 的表自动成为锚点，不把某张表抄死进代码。
 """

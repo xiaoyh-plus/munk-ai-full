@@ -1,15 +1,13 @@
-"""设备层：真机 adb 与假设备共用同一个接口。
+"""设备层：只有真机 adb 这一条路。
 
-假设备不是凑数——它是"没有手机也能验执行链"的唯一办法（见 PLAN.md 的验证边界）。
-AdbBackend 这段在没有真机的机器上写完即未验证，报告里会标出来。
+执行链挂在 Munk 的 runner 插槽上，跑的时候必须有设备；没有手机的验证只剩单测，
+不再有"假屏幕跑整张表"那种方案（见 README 的验证边界）。
 """
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -223,99 +221,3 @@ class AdbBackend:
 
     def reset(self) -> None:
         self._run(["shell", "am", "force-stop", self.package])
-
-
-def _node_from_fixture(raw: dict) -> Node:
-    # JSON 里没有元组，bounds 必须转回 Node 声明的类型，否则当作可哈希键时就炸
-    fields = {k: v for k, v in raw.items() if k in Node.__dataclass_fields__}
-    if "bounds" in fields:
-        fields["bounds"] = tuple(int(v) for v in fields["bounds"])
-    return Node(**fields)
-
-
-@dataclass
-class FakeScreen:
-    name: str
-    activity: str
-    nodes: list[Node]
-    edges: dict[str, str] = None  # type: ignore[assignment]
-
-    def __post_init__(self) -> None:
-        if self.edges is None:
-            self.edges = {}
-
-
-class FakeBackend:
-    """从 fixture JSON 构造的假 App：点某个文字就跳到指定屏幕。"""
-
-    def __init__(self, *, package: str, fixture: Path | dict, artifact_dir: Path | None = None) -> None:
-        payload = fixture if isinstance(fixture, dict) else json.loads(Path(fixture).read_text(encoding="utf-8"))
-        self.package = package or str(payload.get("package", "com.fake.app"))
-        self.artifact_dir = artifact_dir or Path(".")
-        self.start = str(payload["start"])
-        self.current = self.start
-        self.history: list[str] = []
-        self.actions: list[str] = []
-        self.screens: dict[str, FakeScreen] = {}
-        for name, item in payload["screens"].items():
-            nodes = [_node_from_fixture(node) for node in item.get("nodes", [])]
-            self.screens[name] = FakeScreen(name=name, activity=str(item.get("activity", "")),
-                                            nodes=nodes, edges=dict(item.get("edges", {})))
-        if self.start not in self.screens:
-            raise DeviceError(f"fixture 的 start={self.start} 不在 screens 里")
-        self._index = 0
-
-    def capabilities(self) -> tuple[str, ...]:
-        return CAPABILITIES
-
-    def screen(self) -> FakeScreen:
-        return self.screens[self.current]
-
-    def frame(self) -> Frame:
-        item = self.screen()
-        self._index += 1
-        return Frame(label=self.current, activity=item.activity, nodes=list(item.nodes),
-                     screenshot=f"fake-{self._index:03d}.png")
-
-    def tap(self, x: int, y: int) -> None:
-        self.actions.append(f"tap:{x},{y}")
-        target = self._screen_of_point((x, y))
-        if target:
-            self.history.append(self.current)
-            self.current = target
-
-    def _screen_of_point(self, point: tuple[int, int]) -> str:
-        item = self.screen()
-        for node in item.nodes:
-            if not node.clickable:
-                continue
-            left, top, right, bottom = node.bounds
-            if left <= point[0] <= right and top <= point[1] <= bottom:
-                return item.edges.get(node.text or node.content_desc, "")
-        return ""
-
-    def type_text(self, text: str) -> None:
-        self.actions.append(f"type:{text}")
-
-    def back(self) -> None:
-        self.actions.append("back")
-        if self.history:
-            self.current = self.history.pop()
-
-    def scroll(self, direction: str) -> None:
-        self.actions.append(f"scroll:{direction}")
-
-    def launch(self, package: str) -> None:
-        self.actions.append(f"launch:{package}")
-        self.history = []
-        self.current = self.start
-
-    def launch_entry(self, entry: str) -> None:
-        self.actions.append(f"entry:{entry}")
-        self.history = []
-        self.current = self.start
-
-    def reset(self) -> None:
-        self.actions.append("reset")
-        self.history = []
-        self.current = self.start

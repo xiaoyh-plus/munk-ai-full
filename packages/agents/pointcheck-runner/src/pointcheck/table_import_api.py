@@ -4,7 +4,7 @@
 `scripts/import_table_to_plan.py` 共用同一份）；落库直接调上游
 `PlanImportService.import_plan`，所以 case 校验、plan_id 生成、写存储都和页面里
 "导入 JSON"走同一条路径。路由由 `pyproject.toml` 里登记的 `munk.local_api.routers` entry point
-交给 `create_local_api_app()` 挂载，所以官方 `munk serve` 起来就带着它；挂载机制见 LOCAL_PATCHES.md 的 P21。
+交给 `create_local_api_app()` 挂载，所以官方 `munk serve` 起来就带着它；挂载机制见 LOCAL_PATCHES.md 的 P11。
 
 同一个 router 里还有第二条：一两句话让模型现写一张表（`pointcheck.nl_table`）再走**完全相同**的
 读表 → 落库路径，顺带把生成的表以 CSV 交回页面，让人下载回去改。
@@ -119,7 +119,7 @@ def _import_or_error(import_service: Any, command: str, *, app_id: str, name: st
 def profile_provider() -> tuple[Any, list[str]]:
     """按这个进程读到的 profile 配置建模型通道——和跑一行用的是同一个取法（`munk_runtime.build_provider`）。
 
-    `MUNK_POINTCHECK_PROVIDER=script` 在这条上同样有效，所以离线回归与"先看一眼生成质量"都不用发真请求。
+    `MUNK_POINTCHECK_PROVIDER=script` 在这条上同样有效，所以"先看一眼生成质量"不用发真请求。
     """
     from pointcheck.munk_runtime import build_provider
     from pointcheck.readiness_api import load_resolved
@@ -136,7 +136,7 @@ def model_usage(provider: Any) -> dict[str, int]:
 
 def build_table_import_router(*, import_service: Any = None,
                               provider_factory: Callable[[], tuple[Any, list[str]]] | None = None) -> APIRouter:
-    """`import_service` / `provider_factory` 是给离线回归留的注入口：线上不传，走上游默认实现。"""
+    """`import_service` / `provider_factory` 是给单测留的注入口：线上不传，走上游默认实现。"""
     router = APIRouter()
 
     @router.post(

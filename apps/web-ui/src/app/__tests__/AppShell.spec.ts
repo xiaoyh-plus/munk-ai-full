@@ -52,7 +52,7 @@ describe('AppShell', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Dashboard')
-    // P16 的入口收敛写死在 shared/lib/uiProfile.ts 里，这里钉住交付形态：恢复全量菜单要同时改那里
+    // P7 的入口收敛写死在 shared/lib/uiProfile.ts 里，这里钉住交付形态：恢复全量菜单要同时改那里
     expect(wrapper.text()).not.toContain('Recording')
     expect(wrapper.text()).not.toContain('Schedules')
     expect(wrapper.text()).toContain('Language')
@@ -74,7 +74,7 @@ describe('AppShell', () => {
     await flushPromises()
 
     expect(document.body.textContent ?? '').toContain('Import')
-    expect(document.body.textContent ?? '').not.toContain('New')  // P16：AI 建 plan 的入口收掉，导入留着
+    expect(document.body.textContent ?? '').not.toContain('New')  // P7：AI 建 plan 的入口收掉，导入留着
   })
 
   it('derives shell actions and document title from route metadata', async () => {

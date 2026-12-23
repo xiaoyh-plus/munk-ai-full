@@ -2,7 +2,7 @@
 
 为什么不在自检脚本里再解析一遍 config.yaml：那会变成第二份真相，而且看不到这个进程读到的值。
 这里的每一项都调用上游运行期用的同一个 resolver，所以"自检说通过"和"跑起来真生效"是同一件事。
-挂载方式同 `table_import_api`：pyproject 登记 `munk.local_api.routers`（LOCAL_PATCHES.md 的 P21）。
+挂载方式同 `table_import_api`：pyproject 登记 `munk.local_api.routers`（LOCAL_PATCHES.md 的 P11）。
 """
 from __future__ import annotations
 

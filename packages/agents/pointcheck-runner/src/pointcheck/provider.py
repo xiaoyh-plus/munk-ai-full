@@ -176,7 +176,7 @@ def _scrub(text: str, *, credential_free: bool = True) -> str:
 
 
 class ScriptedProvider:
-    """离线主线用：按 prompt 里的字面特征返回预设响应，规则命中顺序即优先级。"""
+    """接真机但不发请求时用（`MUNK_POINTCHECK_PROVIDER=script`）：按 prompt 里的字面特征返回预设响应，规则命中顺序即优先级。"""
 
     def __init__(self, rules: list[dict[str, str]]) -> None:
         fields = {"match", "system", "response", "note"}
@@ -201,7 +201,7 @@ class ScriptedProvider:
 
 
 class MockProvider:
-    """离线用：按脚本顺序返回预设响应，用来验证解析/校验/修复/执行，不代表模型质量。"""
+    """单测用：按脚本顺序返回预设响应，用来验证解析/校验/修复，不代表模型质量。"""
 
     def __init__(self, responses: list[str]) -> None:
         self.responses = list(responses)
