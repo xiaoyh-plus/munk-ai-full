@@ -2,9 +2,9 @@
 
 The run-parameterisation patches are verified by calling the patched function directly with a
 synthetic request instead of running a case; the device-discovery patch is verified with stub
-factories, so no device and no sidecar is touched. The P18-P21 seams are verified against the
+factories, so no device and no sidecar is touched. The P9-P11 seams are verified against the
 config schema, the installed entry points, and the real source files — after the serve launcher
-went away there is nothing of ours left to import. P16 (the trimmed menu) is verified at source
+went away there is nothing of ours left to import. P7 (the trimmed menu) is verified at source
 level only: the built `dist` is gitignored, so a check on the bundle would describe this machine
 rather than the repo.
 
@@ -174,23 +174,23 @@ def check_device_discovery_isolation() -> None:
         device_queries.list_device_runtime_factories = original
         device_queries.resolve_device_runtime_factory = original_resolve
 
-    check("P9 discovery: a broken runtime does not blank the healthy ones",
+    check("P3 discovery: a broken runtime does not blank the healthy ones",
           [item.device_ref for item in payload.items] == ["emulator-5554"],
           f"items={[item.device_ref for item in payload.items]}")
-    check("P9 discovery: the broken runtime is reported, not swallowed",
+    check("P3 discovery: the broken runtime is reported, not swallowed",
           [failure.runtime for failure in payload.discovery_failures] == ["broken"],
           f"failures={[f.runtime for f in payload.discovery_failures]}")
-    check("P9 discovery: explicit platform keeps the upstream single-factory path",
+    check("P3 discovery: explicit platform keeps the upstream single-factory path",
           [item.device_ref for item in explicit.items] == ["emulator-5554"] and not explicit.discovery_failures)
 
     from munk.adapters.shared.payload_models import DeviceListData
 
-    check("P9 discovery: the failure list is part of the serialised response",
+    check("P3 discovery: the failure list is part of the serialised response",
           "discovery_failures" in DeviceListData().model_dump(mode="json"))
 
 
 def check_runner_runtime_selection() -> None:
-    """P18：runner 由"包登记的 entry point + 配置里选的名字"决定，不再靠 launcher 换模块全局。
+    """P9：runner 由"包登记的 entry point + 配置里选的名字"决定，不再靠 launcher 换模块全局。
 
     起法回到上游：`munk.runner.runtimes` 里两个 runtime 并存时上游自己抛冲突错误，所以
     `runner_runtime.runtime_name` 是必须的；我们不替它做默认值。
@@ -205,9 +205,9 @@ def check_runner_runtime_selection() -> None:
     )
 
     factories = list_runner_runtime_factories()
-    check("P18 entry point: our runner is discovered from installed package metadata",
+    check("P9 entry point: our runner is discovered from installed package metadata",
           "pointcheck" in factories, f"group={ENTRY_POINT_GROUP} found={sorted(factories)}")
-    check("P18 entry point: the official runner stays registered so a run can be A/B-ed",
+    check("P9 entry point: the official runner stays registered so a run can be A/B-ed",
           "local" in factories, f"found={sorted(factories)}")
 
     try:
@@ -215,24 +215,24 @@ def check_runner_runtime_selection() -> None:
         conflicted = False
     except RunnerRuntimeConflictError:
         conflicted = True
-    check("P18 with no name configured the upstream conflict error is what the user sees",
+    check("P9 with no name configured the upstream conflict error is what the user sees",
           conflicted, "not raising means our config seam is the only thing keeping the choice honest")
 
-    check("P18 a name the config invented is reported by upstream, not silently defaulted",
+    check("P9 a name the config invented is reported by upstream, not silently defaulted",
           _raises(lambda: resolve_runner_runtime_factory("no-such-runtime"), RunnerRuntimeUnavailableError))
     # 每次 list 都会 entry_point.load()() 重新造一个 factory，所以只能按 id 认，不能按对象身份认。
-    check("P18 resolve_runner_runtime_factory(name) returns that runtime's factory",
+    check("P9 resolve_runner_runtime_factory(name) returns that runtime's factory",
           resolve_runner_runtime_factory("pointcheck").runtime_id == factories["pointcheck"].runtime_id == "pointcheck")
 
-    check("P18 config: runner_runtime.runtime_name is read",
+    check("P9 config: runner_runtime.runtime_name is read",
           resolve_runner_runtime_name(MunkConfig.model_validate({"runner_runtime": {"runtime_name": "pointcheck"}})) == "pointcheck")
-    check("P18 config: a blank runtime_name means 'no preference', not 'local'",
+    check("P9 config: a blank runtime_name means 'no preference', not 'local'",
           resolve_runner_runtime_name(MunkConfig.model_validate({"runner_runtime": {"runtime_name": "   "}})) is None)
-    check("P18 config: no runner_runtime section keeps the upstream resolution rule",
+    check("P9 config: no runner_runtime section keeps the upstream resolution rule",
           resolve_runner_runtime_name(MunkConfig()) is None)
 
     sites = ast_call_sites("src/munk/services/running/service.py", "create_runner_runtime")
-    check("P18 seam: the running service forwards a runtime name on every call",
+    check("P9 seam: the running service forwards a runtime name on every call",
           bool(sites) and all("runtime_name" in call_kwargs(node) for node in sites),
           f"{len(sites)} call site(s)")
     forwarded = [
@@ -240,17 +240,17 @@ def check_runner_runtime_selection() -> None:
         for node in sites
         if isinstance(call_kwarg(node, "runtime_name"), ast.Call)
     ]
-    check("P18 seam: the name it forwards comes from the config resolver",
+    check("P9 seam: the name it forwards comes from the config resolver",
           "resolve_runner_runtime_name" in forwarded, f"call values={forwarded}")
     params = inspect.signature(create_runner_runtime).parameters
-    check("P18 upstream API: create_runner_runtime still takes an optional runtime_name",
+    check("P9 upstream API: create_runner_runtime still takes an optional runtime_name",
           "runtime_name" in params and params["runtime_name"].default is None, str(params))
 
     context = _profile_config_context()
     if context is None:
-        info("P18 this machine's config", "no readable config file — the runtime name must come from config")
+        info("P9 this machine's config", "no readable config file — the runtime name must come from config")
     else:
-        info("P18 this machine's config selects runner runtime",
+        info("P9 this machine's config selects runner runtime",
              resolve_runner_runtime_name(context.config) or "<unset>")
 
 
@@ -275,7 +275,7 @@ def _raises(fn, error: type[BaseException]) -> bool:
 
 
 def check_post_run_child_switches() -> None:
-    """P11/P12：两个 post-run 子操作现在是上游的 `config.post_run` 开关。
+    """P10：两个 post-run 子操作现在是上游的 `config.post_run` 开关。
 
     顶掉的是网关下游那两个 `_run_*_if_needed`，所以这里只回答"关了对应函数还会不会被调"，
     不起子进程、不发请求。行为级验证走真实 result.json，记在 LOCAL_PATCHES.md。
@@ -314,24 +314,24 @@ def check_post_run_child_switches() -> None:
                 result=types.SimpleNamespace(case_id="001"),
                 resolved_config=None if config is None else types.SimpleNamespace(config=config),
             )
-            check(f"P11/P12 gate: {label}", calls == expected, f"calls={calls} want={expected}")
+            check(f"P10 gate: {label}", calls == expected, f"calls={calls} want={expected}")
 
-        check("P11/P12 defaults: an absent post_run section means the upstream behaviour",
+        check("P10 defaults: an absent post_run section means the upstream behaviour",
               (resolve_post_run_child_config(None).optimize_case,
                resolve_post_run_child_config(None).knowledge_post_action) == (True, True))
-        check("P11/P12 defaults: a MunkConfig without the section is the same",
+        check("P10 defaults: a MunkConfig without the section is the same",
               (resolve_post_run_child_config(MunkConfig()).optimize_case,
                resolve_post_run_child_config(MunkConfig()).knowledge_post_action) == (True, True))
 
         sites = ast_call_sites("src/munk/services/running/operation_service.py", "run_case_completion_hooks")
-        check("P11/P12 seam: every call site hands the resolved config to the gate",
+        check("P10 seam: every call site hands the resolved config to the gate",
               bool(sites) and all("resolved_config" in call_kwargs(node) for node in sites),
               f"{len(sites)} call site(s)")
 
         context = _profile_config_context()
         if context is not None:
             switches = resolve_post_run_child_config(context.config)
-            info("P11/P12 this machine's config",
+            info("P10 this machine's config",
                  f"optimize_case={switches.optimize_case} knowledge_post_action={switches.knowledge_post_action}")
     finally:
         hooks._run_optimize_child_if_needed = optimize_original
@@ -389,15 +389,18 @@ def check_child_operation_home() -> None:
 
 
 def check_recording_bridge_command() -> None:
-    """P14/P20 换的是 dev 分支里"没有 pnpm 时谁来 exec"，这里用 stub 验命令形状，不去真起 sidecar。
+    """P16：开发布局起桥只认链路自己下的那颗 node/pnpm，宿主 PATH 只在这颗不在时才看。
 
-    真起桥那一次（`/healthz` 通 + `POST /sessions/:id/start` 拿到 H264 的 hello）记在 LOCAL_PATCHES.md
-    的 P14，这里不重复碰 node 进程和设备：node 装在哪、sidecar 建没建，都不该影响"封点挂对没挂对"。
-    node/pnpm 一律按上游的 `shutil_which` 从进程 PATH 找，我们不替它加任何查找口径——装在外面的人
-    自己把目录挂上起 serve 那个进程的 PATH，前端那条 503 会说清这一点。
+    P14 之后 Node 侧只剩 pnpm，但 `_build_command` 还是上游那句"从起 serve 那个进程的 PATH 找
+    node 和 pnpm"。本机实测宿主有 node（v22.23.5）却没有 pnpm，这条直接抛错——那正是自启开关
+    当初被加上的原因。现在链路自己在 `dist/runtime-dev/sidecars/node` 放了钉住的 v24 和
+    corepack 的 pnpm，起桥就认这颗；argv 仍是上游那句，一字未改。这里用 stub 验命令形状，
+    真起桥那一次记在 LOCAL_PATCHES.md 的 P16。
     """
+    import tempfile
     import types
 
+    from munk.runtime_distribution import resolve_recording_runtime_asset_paths
     from munk.services.recording import bridge_manager as bridge_hooks
     from munk.services.recording.bridge_manager import RecordingBridgeManager
 
@@ -405,117 +408,106 @@ def check_recording_bridge_command() -> None:
     upstream_layout = bridge_hooks.resolve_runtime_layout
     project_dir = REPO / "sidecars/recording-bridge-local"
     try:
-        bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(layout_mode="dev")
+        bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(
+            layout_mode="development", sidecars_root=None)
 
-        def stub(*, cli_exists: bool = True, **resolves: str):
-            """只交出 `_build_command` 会读的那几个属性；node_modules 在不在用真文件还是假路径说了算。"""
-            bridge_hooks.shutil_which = lambda name: resolves.get(name)
-            return types.SimpleNamespace(
-                bridge_project_dir=project_dir,
-                bridge_runtime_dir=project_dir,
-                fastify_cli_path=project_dir / ("node_modules/fastify-cli/cli.js" if cli_exists else "no-such-cli.js"),
-                _host="127.0.0.1",
-            )
+        def stub(*, pnpm=None, node=None, provisioned_root=None) -> RecordingBridgeManager:
+            """真对象，只把"探测到哪颗"换掉：`_development_pnpm_bin` 与 argv 拼接都走真代码。"""
+            bridge_hooks.shutil_which = lambda name: {"pnpm": pnpm, "node": node}.get(name)
+            manager = RecordingBridgeManager(project_root=REPO)
+            paths = (None if provisioned_root is None else
+                     resolve_recording_runtime_asset_paths(runtime_root=provisioned_root))
+            manager.provisioned_node_paths = lambda: paths
+            return manager
 
-        # 1) 上游的 pnpm 起法原样保留——我们只是补了"没有 pnpm 怎么办"，没换掉它。
-        pnpm_cmd = RecordingBridgeManager._build_command(
-            stub(pnpm="/stub/bin/pnpm", node="/stub/bin/node"), port=17899)
-        check("P14 keeps pnpm as the first choice when it is installed",
-              pnpm_cmd[:5] == ["/stub/bin/pnpm", "--dir", str(project_dir), "exec", "fastify"],
-              " ".join(pnpm_cmd))
-        check("P14 keeps upstream's fastify argument shape",
-              pnpm_cmd[5:] == ["start", "-l", "warn", "-a", "127.0.0.1", "-p", "17899", "dist/app.js"],
-              " ".join(pnpm_cmd))
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "sidecars" / "node" / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "node").write_text("")
+            bundled_pnpm = bin_dir / "pnpm"
+            bundled_pnpm.write_text("")
 
-        # 2) 没有 pnpm（这台机器就这样，npm 装的依赖）→ 直接跑 node_modules 里的 fastify-cli。
-        npm_cmd = RecordingBridgeManager._build_command(stub(node="/stub/bin/node"), port=17899)
-        check("P20 without pnpm the dev bridge runs node on its own fastify-cli",
-              npm_cmd[0] == "/stub/bin/node"
-              and npm_cmd[1] == str(project_dir / "node_modules/fastify-cli/cli.js"),
-              " ".join(npm_cmd))
-        check("P20 the npm fallback changes who execs and nothing else",
-              npm_cmd[2:] == pnpm_cmd[5:], f"{npm_cmd[2:]} vs {pnpm_cmd[5:]}")
+            # 1) 链路下过 node → 用它，宿主 PATH 上那颗 pnpm 不参与
+            bundled_cmd = RecordingBridgeManager._build_command(
+                stub(pnpm="/stub/host/bin/pnpm", node="/stub/host/bin/node",
+                     provisioned_root=Path(tmp)), port=17899)
+            check("P16 dev 起桥先认链路自己下的那颗 pnpm（宿主 PATH 让位）",
+                  bundled_cmd[0] == str(bundled_pnpm), " ".join(bundled_cmd))
+            check("P16 换了那颗，argv 仍是上游那句 pnpm --dir … exec fastify",
+                  bundled_cmd[1:5] == ["--dir", str(project_dir), "exec", "fastify"],
+                  " ".join(bundled_cmd))
+            check("P16 fastify 的参数尾部逐字是上游那句",
+                  bundled_cmd[5:] == ["start", "-l", "warn", "-a", "127.0.0.1", "-p", "17899", "dist/app.js"],
+                  " ".join(bundled_cmd))
 
-        # 3) 该失败就失败，不半条命令糊上去；话术要指到能动手的地方（进程 PATH），不发明新配置键。
-        check("P14 no node and no pnpm still fails upstream's way",
+        # 2) 没跑过装环境链的开发机 → 退回上游那条，从 PATH 找
+        host_cmd = RecordingBridgeManager._build_command(
+            stub(pnpm="/stub/host/bin/pnpm", node="/stub/host/bin/node"), port=17899)
+        check("P16 bundled 那颗不在时才看宿主 PATH（上游行为没被我们抢走）",
+              host_cmd[0] == "/stub/host/bin/pnpm", " ".join(host_cmd))
+
+        # 3) 两处都没有 → 上游那句报错，不自己拼一条能跑的命令
+        check("P16 bundled 与宿主都没有就是上游那句报错",
               _raises(lambda: RecordingBridgeManager._build_command(stub(), port=17899),
                       bridge_hooks.RecordingBridgeError))
-        check("P20 an unbuilt sidecar fails too instead of spawning a command that cannot load",
-              _raises(lambda: RecordingBridgeManager._build_command(
-                  stub(cli_exists=False, node="/stub/bin/node"), port=17899),
-                  bridge_hooks.RecordingBridgeError))
-        failure_text = ""
-        try:
-            RecordingBridgeManager._build_command(stub(), port=17899)
-        except bridge_hooks.RecordingBridgeError as exc:
-            failure_text = str(exc)
-        check("P14 the failure text says the executable is found on the process PATH",
-              "PATH" in failure_text, failure_text)
 
-        # 4) distribution（打包发布）那条路一个字没动。
-        bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(layout_mode="distribution")
-        dist_manager = types.SimpleNamespace(
+        # 4) 子进程环境：bundled 的 bin 顶到 PATH 前面，corepack 的落点钉在项目内
+        start_src = inspect.getsource(RecordingBridgeManager._start_process)
+        check("P16 起进程时把 bundled 的 bin 顶进子进程 PATH——shim 头行是 `#!/usr/bin/env node`",
+              'env["PATH"]' in start_src and "node_bin_dir" in start_src,
+              start_src.splitlines()[1:6])
+        check("P16 COREPACK_HOME 指项目内、corepack 不许自己联网问默认 registry",
+              "COREPACK_HOME" in start_src and "COREPACK_ENABLE_DOWNLOAD_PROMPT" in start_src)
+
+        # 5) distribution（打包发布）那条路一个字没动
+        bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(
+            layout_mode="distribution", sidecars_root=None)
+        dist_manager = types.SimpleNamespace(  # 只喂那段代码真读的那两个属性
             bundled_node_path=project_dir / "no-such-node",
             standalone_bootstrap_path=project_dir / "no-such-bootstrap.js",
         )
-        check("P20 the distribution branch is left entirely to upstream",
+        check("P14 distribution 分支仍全归上游（bundled node + standalone bootstrap）",
               _raises(lambda: RecordingBridgeManager._build_command(dist_manager, port=17899),
                       bridge_hooks.RecordingBridgeError)
               and "bundled node and standalone bootstrap" in source("src/munk/services/recording/bridge_manager.py"))
     finally:
         bridge_hooks.shutil_which = upstream_which
         bridge_hooks.resolve_runtime_layout = upstream_layout
+
     built = (project_dir / "node_modules/fastify-cli/cli.js").exists()
-    info("P20 this machine's sidecar deps", "npm 装好了" if built else "未构建（录屏第一次点击时才会报缺产物）")
-    info("P14 where this process would find node",
-         f"PATH={upstream_which('node') or '未找到'} pnpm={upstream_which('pnpm') or '未找到'}")
+    info("P16 this machine's sidecar deps", "pnpm 装好了" if built else "未构建（真录时才报缺产物）")
 
 
-def check_recording_bridge_autostart() -> None:
-    """P20：serve 开机拉不拉 sidecar 现在是配置 + CLI 参数，不再由我们的 launcher 写死 False。
+def check_recording_bridge_autostart_is_gone() -> None:
+    """P16 撤掉那个录屏自启开关，这里钉"它别再被悄悄加回来"。
 
-    关掉的只是"起服务时顺手拉起"，录屏本身是懒启动的（`ensure_running()`），所以这不影响能不能录。
+    加它的唯一理由是"dev 布局起不了桥，别在 lifespan 里把 serve 打死"（那个症状的根因在设备发现，见 P3）。
+    现在起桥认链路自己下的那颗，实测起得来也关得干净（LOCAL_PATCHES.md 的 P16），这个理由没了；
+    留着它反而给交付形状多一个可关的口径，让 profile 里那行变成谁也看不出来的死值。
     """
     from munk.adapters.local_api.app import create_local_api_app
     from munk.adapters.local_api.server import serve_local_api
-    from munk.config import MunkConfig, resolve_recording_bridge_autostart
+    from munk.config import MunkConfig
 
-    check("P20 serve_local_api exposes an autostart switch",
-          "start_recording_bridge" in inspect.signature(serve_local_api).parameters)
-    check("P20 create_local_api_app still takes it (so any caller can pass it, not just us)",
+    check("P16 serve_local_api 不再接管自启（回到上游签名）",
+          "start_recording_bridge" not in inspect.signature(serve_local_api).parameters,
+          sorted(inspect.signature(serve_local_api).parameters))
+    check("P16 上游 app 工厂自己那个参数还在——想关的调用方自己传，不由我们的配置接管",
           "start_recording_bridge" in inspect.signature(create_local_api_app).parameters)
-    check("P20 default autostart stays upstream's behaviour",
-          resolve_recording_bridge_autostart(None) is True
-          and resolve_recording_bridge_autostart(MunkConfig()) is True)
-    check("P20 recording_bridge.autostart=false is read",
-          resolve_recording_bridge_autostart(
-              MunkConfig.model_validate({"recording_bridge": {"autostart": False}})) is False)
-    check("P20 serve_local_api forwards the flag to the app factory",
-          "start_recording_bridge=start_recording_bridge" in source("src/munk/adapters/local_api/server.py"))
+    check("P16 `munk serve` 没有 --disable-recording-bridge",
+          "--disable-recording-bridge" not in source("src/munk/cli.py"))
+    check("P16 配置层没有 recording_bridge 这段，serve 那条路上也不提它",
+          "RecordingBridgeConfig" not in source("src/munk/config/schema.py")
+          and "resolve_recording_bridge_autostart" not in source("src/munk/config/resolve.py")
+          and "recording_bridge" not in source("src/munk/adapters/cli/serve_command.py"))
 
-    serve_src = source("src/munk/adapters/cli/serve_command.py")
-    check("P20 seam: `munk serve` decides the flag from config instead of hardcoding it",
-          "start_recording_bridge=_recording_bridge_autostart" in serve_src,
-          "the call site no longer routes through the config-aware helper")
-    check("P20 CLI: --disable-recording-bridge is registered on `munk serve`",
-          "--disable-recording-bridge" in source("src/munk/cli.py"))
-
-    tree = ast.parse(serve_src)
-    helper = next((node for node in ast.walk(tree)
-                   if isinstance(node, ast.FunctionDef) and node.name == "_recording_bridge_autostart"), None)
-    helper_src = ast.unparse(helper) if helper is not None else ""
-    check("P20 the flag can only ever turn autostart off; silence means upstream's own behaviour",
-          "return False" in helper_src and "resolve_recording_bridge_autostart" in helper_src
-          and "return True" not in helper_src, helper_src.replace("\n", " | "))
-
-    context = _profile_config_context()
-    if context is not None:
-        info("P20 this machine's config autostarts the bridge",
-             resolve_recording_bridge_autostart(context.config))
-
+    # 换机器最容易踩的是 profile 里那行残留：它现在既不报错也不生效，只能这样说明
+    residual = MunkConfig.model_validate({"recording_bridge": {"autostart": False}})
+    check("P16 profile 里残留那行 recording_bridge 是被忽略的死值（不炸 serve，也不参与任何判定）",
+          not hasattr(residual, "recording_bridge"))
 
 def check_plugin_router_mounting() -> None:
-    """P21：额外路由靠 entry point 挂，而且必须赶在 UI catch-all 之前。
+    """P11：额外路由靠 entry point 挂，而且必须赶在 UI catch-all 之前。
 
     catch-all 是 `/{path:path}`，挂错顺序的话 `/v1/...` 会被前端兜底吞成 200 HTML，那条路就悄悄哑了。
     """
@@ -529,18 +521,18 @@ def check_plugin_router_mounting() -> None:
     )
 
     declared = [ep.name for ep in metadata.entry_points(group=LOCAL_API_ROUTER_ENTRY_POINT_GROUP)]
-    check("P21 entry point: the table route is declared by the installed package",
+    check("P11 entry point: the table route is declared by the installed package",
           "pointcheck_table" in declared, f"group={LOCAL_API_ROUTER_ENTRY_POINT_GROUP} found={declared}")
 
     app = FastAPI()
     mounted = include_plugin_routers(app)
     paths = {getattr(route, "path", "") for route in app.routes}
-    check("P21 mount: the declared router comes back as mounted",
+    check("P11 mount: the declared router comes back as mounted",
           "pointcheck_table" in mounted, f"mounted={mounted}")
-    check("P21 mount: both table routes are on the app",
+    check("P11 mount: both table routes are on the app",
           {"/v1/pointcheck/plans:import-table", "/v1/pointcheck/plans:from-words"} <= paths,
           sorted(path for path in paths if "pointcheck" in path))
-    check("P21 entry point: the readiness route is declared by the installed package and mounted too",
+    check("P11 entry point: the readiness route is declared by the installed package and mounted too",
           "pointcheck_readiness" in declared and "pointcheck_readiness" in mounted
           and "/v1/pointcheck/readiness" in paths,
           f"declared={declared} mounted={mounted}")
@@ -563,25 +555,25 @@ def check_plugin_router_mounting() -> None:
         )
         sick_app = FastAPI()
         baseline = len(sick_app.routes)  # FastAPI 自己那几条 docs/openapi 路由
-        check("P21 fault isolation: a plugin that raises costs it its own route, not the Local API",
+        check("P11 fault isolation: a plugin that raises costs it its own route, not the Local API",
               include_plugin_routers(sick_app) == [] and len(sick_app.routes) == baseline,
               f"routes {baseline} -> {len(sick_app.routes)}")
     finally:
         metadata.entry_points = real_entry_points
 
     app_src = source("src/munk/adapters/local_api/app.py")
-    check("P21 ordering: plugin routers are included before the UI catch-all is built",
+    check("P11 ordering: plugin routers are included before the UI catch-all is built",
           "include_plugin_routers(app)" in app_src
           and app_src.index("include_plugin_routers(app)") < app_src.index("build_ui_router("))
-    check("P21 ordering: the catch-all really is the last router upstream mounts",
+    check("P11 ordering: the catch-all really is the last router upstream mounts",
           "app.include_router(\n        build_ui_router(" in app_src
           and "UI catch-all" in app_src)
-    check("P21 the catch-all is a path wildcard, which is why the order matters",
+    check("P11 the catch-all is a path wildcard, which is why the order matters",
           '@router.get("/{path:path}"' in source("src/munk/adapters/local_api/ui_routes.py"))
 
     served = create_local_api_app(enable_mcp=False, start_recording_bridge=False)
     served_paths = [getattr(route, "path", "") for route in served.routes]
-    check("P21 on the real app both table routes are reachable and the catch-all stays last",
+    check("P11 on the real app both table routes are reachable and the catch-all stays last",
           {"/v1/pointcheck/plans:import-table", "/v1/pointcheck/plans:from-words"} <= set(served_paths)
           and served_paths[-1] == "/{path:path}",
           f"{len(served_paths)} routes, last={served_paths[-1] if served_paths else '<none>'}")
@@ -628,11 +620,13 @@ def check_plan_run_progress() -> None:
 
 
 def check_config_readiness_selfcheck() -> None:
-    """配置生效自检的判据只能长在服务端，两个 check_env 负责念。
+    """配置生效自检只有一条路：服务端那个 readiness 路由，判据长在进程里。
 
-    换机器最容易漏的就是那四个 profile key（P18 选执行器、P19 两条子操作、P20 自启、judge 预算），
-    而"文件里写了"不等于"这个进程读到了"：`recording_bridge.autostart` 只在起服务时读一次。
+    换机器最容易漏的就是那几个 profile key（P9 选执行器、P10 两条子操作、judge 预算），
+    而"文件里写了"不等于"这个进程读到了"——那个只在起服务时读一次的录屏自启项已随 P16 撤掉。
     所以判据走上游运行期用的同一批 resolver，脚本里再写一份 YAML 解析就是第二份真相。
+    我们那对 `check_env` 脚本已删——一个只读客户端去 grep 这份文本，等于把服务端已经有的判据
+    抄成第二份，换机器时它自己就是最容易坏的那件。
     """
     from munk.config import MunkConfig
     from pointcheck.readiness_api import TEXT_HEADER, ReadinessData, readiness_items, render_text
@@ -640,14 +634,13 @@ def check_config_readiness_selfcheck() -> None:
     src = source("packages/agents/pointcheck-runner/src/pointcheck/readiness_api.py")
     check("self-check: 判据复用了运行期那几个 resolver，没有自己解析配置文件",
           all(name in src for name in ("resolve_runner_runtime_name", "resolve_post_run_child_config",
-                                       "resolve_recording_bridge_autostart", "_resolve_judge_tool_budget"))
+                                       "_resolve_judge_tool_budget"))
           and "import yaml" not in src)
 
-    probes = {"sidecar_listening": False, "runtimes": ["local", "pointcheck"]}
+    probes = {"runtimes": ["local", "pointcheck"]}
     green = readiness_items(MunkConfig(
         runner_runtime={"runtime_name": "pointcheck"},
         post_run={"knowledge_post_action": False, "optimize_case": False},
-        recording_bridge={"autostart": False},
         agents={"judge": {"tool_budget": 0}},
     ), **probes)
     check("self-check: 点检这套配置全绿",
@@ -657,32 +650,28 @@ def check_config_readiness_selfcheck() -> None:
     check("self-check: 上游默认那几项各自报红，而不是被平均成一个结论",
           [item.key for item in red if not item.ok] == [
               "runner_runtime.runtime_name", "post_run.knowledge_post_action",
-              "post_run.optimize_case", "agents.judge.tool_budget", "recording_bridge.autostart"],
+              "post_run.optimize_case", "agents.judge.tool_budget"],
           [(i.key, i.value) for i in red])
 
-    # 只读不到配置这一种情况：与其列七条全红，不如说清"没解析到文件"
+    # 只读不到配置这一种情况：与其列五条全红，不如说清"没解析到文件"
     check("self-check: 读不到配置文件时只报一条原因",
           [i.key for i in readiness_items(None, **probes)] == ["config.yaml"])
 
     green_text = render_text(ReadinessData(items=green, all_ok=True))
     red_text = render_text(ReadinessData(items=red, all_ok=False))
-    check("self-check: 文本渲染出的标记就是脚本要 grep 的那两个",
+    check("self-check: 文本渲染出的标记就是读它的人要数的那两个",
           green_text.count("[PASS] ") == len(green) and "[FAIL]" not in green_text
           and red_text.count("[FAIL] ") == sum(1 for item in red if not item.ok))
 
-    # 脚本只 grep 抬头的头一段（改动这里会连带让它们报红，这正是想要的耦合）
-    marker = TEXT_HEADER.split("（")[0]
-    for script in ("packages/agents/pointcheck-runner/scripts/check_env.sh",
-                   "packages/agents/pointcheck-runner/scripts/check_env.ps1"):
-        body = source(script)
-        check(f"self-check: {Path(script).name} 只问服务，不自己判定，且不认兜底 HTML",
-              "/v1/pointcheck/readiness" in body and "yaml.safe_load" not in body and marker in body,
-              f"守卫串={marker}")
+    # 这份抬头是给读它的人当守卫的：路由没挂上时 /v1/... 会被 UI 的 catch-all 兜成 200 HTML，
+    # 只数 FAIL 行会把"没挂上"读成"全部生效"。
+    check("self-check: 文本渲染以守卫抬头开头",
+          green_text.startswith(TEXT_HEADER) and red_text.startswith(TEXT_HEADER), TEXT_HEADER)
 
 
 UI_HIDDEN_ENTRIES = ("schedules", "recording", "apps", "cloud", "ai-plan-creation")
 UI_PROFILE_SOURCE = "apps/web-ui/src/shared/lib/uiProfile.ts"
-# P16 跟着改口径的上游用例：值 False = 这一行现在断言的是"入口不在"，True = 仍在
+# P7 跟着改口径的上游用例：值 False = 这一行现在断言的是"入口不在"，True = 仍在
 UI_SPEC_POLARITY = {
     "apps/web-ui/src/app/__tests__/AppShell.spec.ts": [
         ("Recording", False), ("Schedules", False), ("New", False), ("Import", True)],
@@ -698,7 +687,7 @@ UI_ENTRY_CALL_SITES = (
 
 
 def check_ui_entry_profile_is_hardcoded() -> None:
-    """P16：菜单收敛的真相只有源码里那一个集合，构建变量必须彻底消失。
+    """P7：菜单收敛的真相只有源码里那一个集合，构建变量必须彻底消失。
 
     上一版靠 `VITE_MUNK_UI_ENTRIES=pointcheck npm run build` 开关，而 `dist` 和 `node_modules` 都不进仓——
     换台机器不带这个变量重跑 build 就默默回到全量菜单，2026-12-18 在 Windows 上正是这样被读成"改动没提交"。
@@ -707,11 +696,11 @@ def check_ui_entry_profile_is_hardcoded() -> None:
     钉不住任何东西。
     """
     profile = source(UI_PROFILE_SOURCE)
-    check("P16: 隐藏集写死在 uiProfile.ts 里",
+    check("P7: 隐藏集写死在 uiProfile.ts 里",
           all(f"'{name}'" in profile for name in UI_HIDDEN_ENTRIES)
           and "export function isEntryPointShown" in profile,
           [name for name in UI_HIDDEN_ENTRIES if f"'{name}'" not in profile])
-    check("P16: uiProfile.ts 不再读任何构建变量",
+    check("P7: uiProfile.ts 不再读任何构建变量",
           "import.meta.env" not in profile and "VITE_MUNK_UI_ENTRIES" not in profile)
 
     web_ui = REPO / "apps" / "web-ui"
@@ -724,32 +713,32 @@ def check_ui_entry_profile_is_hardcoded() -> None:
             continue
         if "VITE_MUNK_UI_ENTRIES" in path.read_text(encoding="utf-8", errors="ignore"):
             strays.append(str(Path("apps/web-ui") / relative))
-    check("P16: web-ui 工程里没有残留的开关引用（配置、脚本、源码）", not strays, f"strays={strays}")
+    check("P7: web-ui 工程里没有残留的开关引用（配置、脚本、源码）", not strays, f"strays={strays}")
 
     for site in UI_ENTRY_CALL_SITES:
         body = source(site)
-        check(f"P16: {Path(site).name} 仍然走 uiProfile 这个开关",
+        check(f"P7: {Path(site).name} 仍然走 uiProfile 这个开关",
               "from '@/shared/lib/uiProfile'" in body and "isEntryPointShown(" in body)
 
     for spec, expectations in UI_SPEC_POLARITY.items():
         for name, should_show in expectations:
             call = f"toContain('{name}')"
             lines = [line.strip() for line in source(spec).splitlines() if call in line]
-            check(f"P16: {Path(spec).name} 里「{name}」的用例口径是"
+            check(f"P7: {Path(spec).name} 里「{name}」的用例口径是"
                   f"{'仍在' if should_show else '不在'}",
                   len(lines) == 1 and (("not." in lines[0]) is not should_show), lines)
 
     dist = web_ui / "dist" / "index.html"
     if not dist.exists():
-        info("P16: web-ui 产物", "未构建（http://127.0.0.1:16888/ 会返回 503 的 JSON）")
+        info("P7: web-ui 产物", "未构建（http://127.0.0.1:16888/ 会返回 503 的 JSON）")
         return
     stale = [str(Path("apps/web-ui") / path.relative_to(web_ui))
              for path in web_ui.rglob("*")
              if path.is_file() and path.suffix in {".ts", ".vue"} and "node_modules" not in path.parts
              and path.stat().st_mtime > dist.stat().st_mtime]
-    info("P16: 产物比源码旧的文件数", len(stale))
+    info("P7: 产物比源码旧的文件数", len(stale))
     if stale:
-        info("P16: 页面还是改动前的菜单，重建一次",
+        info("P7: 页面还是改动前的菜单，重建一次",
              ", ".join(sorted(stale)[:3]) + (" …" if len(stale) > 3 else ""))
 
 
@@ -764,7 +753,7 @@ VERDICT_LOCALES = ("apps/web-ui/src/shared/i18n/locales/zh-CN.ts", "apps/web-ui/
 
 
 def check_plan_verdict_buckets() -> None:
-    """P23：plan 的「判定结论」和「执行状态」必须是两串数，不能共用一次计数。
+    """P12：plan 的「判定结论」和「执行状态」必须是两串数，不能共用一次计数。
 
     上游原先只在父记录上写总结论，聚合体里只有执行状态（`failed_children` 数的是 `status == "failed"`）。
     于是整表跑完 8 行、判官判了 2 行失败，页面那格照样写 0——"跑完了"被读成"通过了"。
@@ -779,60 +768,437 @@ def check_plan_verdict_buckets() -> None:
     from munk.services.operations.query_service import OperationQueryService
 
     fields = BatchRunAggregateData.model_fields
-    check("P23: 聚合模型带四个判定桶，默认 0（老数据不填也不炸）",
+    check("P12: 聚合模型带四个判定桶，默认 0（老数据不填也不炸）",
           all(name in fields and fields[name].default == 0 for name in VERDICT_AGGREGATE_FIELDS),
           [name for name in VERDICT_AGGREGATE_FIELDS if name not in fields])
 
     records = [types.SimpleNamespace(verification_verdict=verdict) for verdict in
                ("passed", "passed", "failed", "inconclusive", None, "queued")]
     counts = OperationQueryService._verdict_counts(records)
-    check("P23: 计数按判官结论分桶，没判定的和未知值落到 absent",
+    check("P12: 计数按判官结论分桶，没判定的和未知值落到 absent",
           [counts[name] for name in VERDICT_AGGREGATE_FIELDS] == [2, 1, 1, 2], counts)
-    check("P23: 四个桶加起来等于子记录数（不多数也不漏数）",
+    check("P12: 四个桶加起来等于子记录数（不多数也不漏数）",
           sum(counts.values()) == len(records), f"{sum(counts.values())} vs {len(records)}")
 
     query_src = source("src/munk/services/operations/query_service.py")
-    check("P23: 自己拼聚合的那条路把桶并进去了",
+    check("P12: 自己拼聚合的那条路把桶并进去了",
           "**OperationQueryService._verdict_counts(children)" in query_src)
-    check("P23: 用父记录快照的那条路按现查的子记录重算桶",
+    check("P12: 用父记录快照的那条路按现查的子记录重算桶",
           "aggregate.model_copy(update=self._verdict_counts(children))" in query_src)
 
     panel = source(VERDICT_PANEL_SOURCE)
-    check("P23: 页面渲染独立的判定面板，不与执行状态共用那一排",
+    check("P12: 页面渲染独立的判定面板，不与执行状态共用那一排",
           'data-testid="verdict-panel"' in panel and 'data-testid="verdict-conclusion"' in panel
           and "verdict-tile-" in panel)
-    check("P23: 总结论取父记录的 verification_verdict，不在前端重算",
+    check("P12: 总结论取父记录的 verification_verdict，不在前端重算",
           "props.detail.verification_verdict" in panel)
-    check("P23: 执行进度收成一行，和判定面板分开的两个 testid",
+    check("P12: 执行进度收成一行，和判定面板分开的两个 testid",
           'data-testid="execution-line"' in panel and 'data-testid="verdict-panel"' in panel)
     for label, src_path, guard in (("父 run 头部", VERDICT_DETAIL_SOURCE, "!detail.verification_verdict"),
                                    ("运行记录列表", VERDICT_LIST_SOURCE, "!item.verification_verdict"),
                                    ("子 case 行", VERDICT_PANEL_SOURCE, "!item.verification_verdict")):
         body = source(src_path)
-        check(f"P23: {label}有判官结论时只挂判定胶囊，不再并排挂一颗执行状态",
+        check(f"P12: {label}有判官结论时只挂判定胶囊，不再并排挂一颗执行状态",
               f'v-if="{guard}"' in body and "runs.axes.verdict" in body, Path(src_path).name)
 
     api_src = source(VERDICT_API_SOURCE)
-    check("P23: 前端类型有这四个桶（沿用 P10：不为可选新字段重生成 openapi 快照）",
+    check("P12: 前端类型有这四个桶（沿用 P4：不为可选新字段重生成 openapi 快照）",
           all(name in api_src for name in VERDICT_AGGREGATE_FIELDS)
           and "GeneratedBatchRunAggregateData &" in api_src,
           [name for name in VERDICT_AGGREGATE_FIELDS if name not in api_src])
     for locale in VERDICT_LOCALES:
         body = source(locale)
-        check(f"P23: {Path(locale).name} 有判定面板那三条文案",
+        check(f"P12: {Path(locale).name} 有判定面板那三条文案",
               "verdictPanel" in body and "conclusion" in body and "unjudged" in body)
-        check(f"P23: {Path(locale).name} 有轴名前和那一行执行进度的文案，旧的那排计数键已删干净",
+        check(f"P12: {Path(locale).name} 有轴名前和那一行执行进度的文案，旧的那排计数键已删干净",
               "axes:" in body and "execution:" in body
               and not any(key in body for key in
                           ("completedChildren", "queuedChildren", "runningChildren", "failedChildren")))
     spec = source(VERDICT_SPEC_SOURCE)
-    check("P23: 单测钉住「执行状态 0 失败、判定非 0 失败」这个分歧",
+    check("P12: 单测钉住「执行状态 0 失败、判定非 0 失败」这个分歧",
           "verdict_failed_children" in spec and "verdict-tile-failed" in spec)
-    check("P23: 单测钉住「有结论时不再出现执行状态胶囊」",
+    check("P12: 单测钉住「有结论时不再出现执行状态胶囊」",
           "not.toContain('Succeeded')" in spec and "Verdict · Failed" in spec)
 
     detail = BatchRunAggregateData(**{name: 1 for name in VERDICT_AGGREGATE_FIELDS})
-    info("P23: 聚合体序列化出来的判定键", sorted(k for k in detail.model_dump() if k.startswith("verdict_")))
+    info("P12: 聚合体序列化出来的判定键", sorted(k for k in detail.model_dump() if k.startswith("verdict_")))
+
+
+PINNED_REQUIREMENTS_RELATIVE = "config/build/locked-requirements.txt"
+# Python 侧不再有探针：入口脚本先 ensure_uv_available()，再把 uv_bin 传下去。
+ENTRY_SOURCES = (
+    "scripts/bootstrap_standalone_dev.py",
+    "scripts/assemble_standalone_runtime.py",
+    "scripts/runtime_release/assembly.py",
+)
+DEPENDENCY_SYNC_SOURCES = (
+    "scripts/bootstrap_standalone_dev.py",
+    "scripts/runtime_release/assembly.py",
+)
+# 我们那套平行入口（setup 与取件脚本）、pip 兜底那层（钉 + 导出脚本）、只读自检那对脚本（check_env），
+# 还有"拿假屏幕把整张表跑完"那条方案（`cli.py` + `report.py` + 它的回归文件）——都删干净才算"新机器只有一条链、跑表只有真机一条路"。
+# token 用不带后缀的 `check_env`：文档里提一句"以前有个 check_env"也算指着一条不存在的路。
+RETIRED_ENTRY_POINTS = ("setup.sh", "setup.ps1", "fetch_runtime_assets.py", "android-platform-tools-cn.json",
+                        "locked-requirements.txt", "regenerate_locked_requirements.py", "check_env",
+                        "cli.py", "report.py", "test_offline.py", "pointcheck.cli", "FakeBackend")
+RETIRED_ENTRY_PATHS = (
+    "packages/agents/pointcheck-runner/scripts/setup.sh",
+    "packages/agents/pointcheck-runner/scripts/setup.ps1",
+    "packages/agents/pointcheck-runner/scripts/fetch_runtime_assets.py",
+    "packages/agents/pointcheck-runner/scripts/check_env.sh",
+    "packages/agents/pointcheck-runner/scripts/check_env.ps1",
+    "packages/agents/pointcheck-runner/src/pointcheck/cli.py",
+    "packages/agents/pointcheck-runner/src/pointcheck/report.py",
+    "packages/agents/pointcheck-runner/tests/test_offline.py",
+    "packages/agents/pointcheck-runner/config/android-platform-tools-cn.json",
+    "packages/agents/pointcheck-runner/env/munk-uv-lock.constraints.txt",
+    "packages/agents/pointcheck-runner/env/munk-align-drifted.txt",
+    PINNED_REQUIREMENTS_RELATIVE,
+    "scripts/regenerate_locked_requirements.py",
+)
+
+
+def probe_definitions() -> dict[str, list[str]]:
+    """全仓 `src/` 里每个探针名的定义处。写在第二个模块里就是第二个真相。"""
+    found: dict[str, list[str]] = {"probe_uv": [], "probe_pnpm": [], "ensure_npm_available": []}
+    skip_dirs = {".venv", "node_modules", "__pycache__", "dist", "build", ".munk"}
+    for path in (REPO / "src").rglob("*.py"):
+        if skip_dirs & set(path.relative_to(REPO / "src").parts):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for name in found:
+            if f"def {name}(" in text:
+                found[name].append(str(path.relative_to(REPO)))
+    return found
+
+
+def module_source(module: object, name: str) -> str:
+    """取模块里那个函数的源码；函数被删了返回空串，让自检 FAIL 而不是把自检崩掉。"""
+    target = getattr(module, name, None)
+    return inspect.getsource(target) if target is not None else ""
+
+
+def src_mentions(token: str) -> list[str]:
+    """`src/` 里还写着这个 token 的文件。删掉一层兜底，就要它一个字都不剩。"""
+    skip_dirs = {".venv", "node_modules", "__pycache__", "dist", "build", ".munk"}
+    return sorted(
+        str(path.relative_to(REPO))
+        for path in (REPO / "src").rglob("*.py")
+        if not skip_dirs & set(path.relative_to(REPO / "src").parts)
+        and token in path.read_text(encoding="utf-8", errors="ignore")
+    )
+
+
+def function_holding(body: str, token: str) -> str:
+    """token 落在哪个顶层 `def` 里——入口的先后钉在文件结构上，不钉在行号上。"""
+    at = body.find(token)
+    holder = ""
+    for line in body[:at].splitlines() if at >= 0 else []:
+        if line.startswith("def "):
+            holder = line[4:].split("(")[0]
+    return holder
+
+
+def check_uv_is_the_only_resolver() -> None:
+    """P13 + P14：装环境这条链只认上游的两个解析器——Python 侧 uv，Node 侧 pnpm。
+
+    上一版给 uv 配了个 pip 兜底分支（`probe_uv()` + 自己维护的 `locked-requirements.txt`），给 Node
+    配了个 npm 兜底分支（`probe_pnpm()` + `--legacy-peer-deps`）。两层都删了，钉的是"没被悄悄加回来"：
+    ① `def probe_uv` / `def probe_pnpm` / `def ensure_npm_available` 全仓零命中，`use_pnpm` 这个开关
+       和 `--legacy-peer-deps` 这条参数也不该在任何文件里留着；
+    ② 上游那套命令逐字在：`uv lock --check` / `uv export --locked --no-emit-local` /
+       `uv pip install --python … --no-deps -e` / `uv run --no-project --with build>=1.2.2` /
+       `uv pip check --python`，Node 侧是 `pnpm install --frozen-lockfile` / `pnpm -r build`；
+    ③ 链路上没有任何 `runtime python -m pip` 兜底 argv，也没有第二份钉；
+    ④ pnpm 不要求操作者装：它由 bundled node 自带的 corepack 落到那颗 node 的 bin 里，
+       所以三个入口脚本在用 pnpm 之前都得先把 node 装上。
+    """
+    from munk.runtime_distribution import (
+        assembly_common,
+        build_env,
+        build_env_android,
+        build_env_assets,
+        build_env_ios_bridge,
+        install_strategies,
+        registry,
+    )
+
+    definitions = probe_definitions()
+    check("P13: 链路里没有 probe_uv——uv 不是可选项，判据只有上游的 ensure_uv_available",
+          definitions["probe_uv"] == [], definitions["probe_uv"])
+    check("P13: ensure_uv_available 的判据只有 PATH（shutil.which），不读开关也不写死版本",
+          'shutil.which("uv")' in module_source(build_env, "ensure_uv_available")
+          and "getenv" not in module_source(build_env, "ensure_uv_available")
+          and "--version" not in module_source(build_env, "ensure_uv_available"))
+    check("P14: Node 侧没有探针——probe_pnpm 和 ensure_npm_available 全仓都没有定义处",
+          definitions["probe_pnpm"] == [] and definitions["ensure_npm_available"] == [],
+          {"probe_pnpm": definitions["probe_pnpm"], "ensure_npm_available": definitions["ensure_npm_available"]})
+    for token in ("use_pnpm", "--legacy-peer-deps", "ensure_npm_available", "probe_pnpm"):
+        check(f"P14: npm 那条腿的 token 在 src/ 里一个都不剩：{token}", src_mentions(token) == [], src_mentions(token))
+    pnpm_src = module_source(build_env_assets, "ensure_pnpm_available")
+    check("P14: ensure_pnpm_available 逐字是上游那句——PATH 里找 pnpm，缺了硬抛，不给自己留第二条路",
+          'shutil.which("pnpm")' in pnpm_src and "missing 'pnpm' executable" in pnpm_src
+          and "getenv" not in pnpm_src and "environ" not in pnpm_src)
+    activate_src = module_source(build_env_assets, "activate_bundled_pnpm")
+    check("P14: pnpm 由 bundled node 自带的 corepack 装，落点就是那颗 node 自己的 bin",
+          '"enable", "pnpm"' in activate_src and "--install-directory" in activate_src
+          and 'str(node_dir / "bin")' in activate_src and '"corepack" / "dist" / "corepack.js"' in activate_src
+          # 三元括号歪过一次，"bin" / "node" 就成了两个字符串相除——串钉抓不到，实跑才炸（今天踩过）。
+          and 'node_dir / "node.exe" if normalized_platform() == "windows" else node_dir / "bin" / "node"' in activate_src)
+    check("P14: corepack 的家也在项目里（COREPACK_HOME 指进 node_dir），且装完把 PATH 交回本进程",
+          'env["COREPACK_HOME"] = str(node_dir / "corepack")' in activate_src
+          and "os.environ.update(env)" in activate_src)
+    check("P14: corepack 取 pnpm 也是镜像先、官方兜，和 node/PBS/adb 同一套次序",
+          "(NPM_REGISTRY_MIRROR_URL, None)" in activate_src
+          and "COREPACK_NPM_REGISTRY" in activate_src and "NPM_CONFIG_REGISTRY" in activate_src)
+    check("P14: 装 bundled node 的末尾就激活 pnpm（装 node 这一步顺带把包管理器备好）",
+          "activate_bundled_pnpm(node_dir=" in module_source(build_env_assets, "install_bundled_node_runtime"))
+
+    for site in DEPENDENCY_SYNC_SOURCES:
+        body = source(site)
+        check(f"P13: {Path(site).name} 在链路开头就要 uv，并把 uv_bin 传给装依赖与契约那几步",
+              "ensure_uv_available()" in body and "uv_bin=uv_bin" in body
+              and "sync_project_dependencies(" in body and "run_uv_pip_check(" in body)
+    for site in ENTRY_SOURCES:
+        check(f"P13: {Path(site).name} 不把 Node 的探针外溢到入口（没有 pnpm_bin，也不读环境变量选路）",
+              "pnpm_bin" not in source(site) and "getenv" not in source(site))
+    bootstrap_src = source("scripts/bootstrap_standalone_dev.py")
+    check("P14: dev 入口在录屏与 ios 两条腿之前先把 bundled node 装上，pnpm 才有得 which",
+          0 <= bootstrap_src.find("install_bundled_node_runtime(")
+          < bootstrap_src.find("prepare_recording_runtime_assets("))
+    release_src = source("scripts/runtime_release/assembly.py")
+    check("P14: 发布链的 node 装在 _build_release_assembly_context 里（录屏和 ios 两条腿都吃这份 context）",
+          function_holding(release_src, "install_bundled_node_runtime(") == "_build_release_assembly_context",
+          function_holding(release_src, "install_bundled_node_runtime("))
+
+    python_cases = (
+        ("check_uv_lock", build_env, ('"lock"', '"--check"', "uv.lock")),
+        ("sync_project_dependencies", build_env,
+         ('"export"', '"--locked"', '"--no-header"', '"--no-annotate"', '"--no-emit-project"', '"--no-emit-local"',
+          '"pip"', '"install"', '"--python"', "check_uv_lock(")),
+        ("install_editable_project", build_env, ('"pip"', '"install"', '"--python"', '"--no-deps"', '"-e"')),
+        ("install_wheel_files", build_env, ('"pip"', '"install"', '"--python"', '"--no-deps"')),
+        ("run_uv_pip_check", build_env, ('"check"', '"--python"')),
+    )
+    for name, module, tokens in python_cases:
+        body = module_source(module, name)
+        check(f"P13: {module.__name__.split('.')[-1]}.{name} 是上游那一条 uv 命令",
+              body.startswith("def ") and all(token in body for token in tokens),
+              [token for token in tokens if token not in body])
+    for removed in ("probe_uv", "sync_dependencies", "sync_pinned_dependencies", "run_pip_check"):
+        check(f"P13: pip 兜底那一层已删——build_env 里没有 {removed}", not hasattr(build_env, removed))
+    for name in ("install_editable_project", "install_wheel_files", "run_uv_pip_check", "sync_project_dependencies"):
+        check(f"P13: {name} 里没有 runtime python 自己跑 pip 那条兜底 argv",
+              '"-m"' not in module_source(build_env, name))
+    wheels_src = module_source(install_strategies, "build_project_wheels")
+    check("P13: 打 wheel 只有上游的 uv run --no-project --with build 那一句",
+          '"--no-project"' in wheels_src and "build>=1.2.2" in wheels_src and "ensure_uv_available()" in wheels_src
+          and '"wheel"' not in wheels_src and "probe_uv" not in wheels_src)
+    check("P13: 装本地包由调用点把 uv_bin 传进来（install_workspace_editables 签名里有 uv_bin）",
+          "uv_bin" in inspect.signature(install_strategies.install_workspace_editables).parameters)
+    dep_fingerprint = module_source(assembly_common, "dependency_fingerprint")
+    check("P13: 依赖指纹只看各包的 pyproject.toml + uv.lock，不再看任何钉文件",
+          '"uv.lock"' in dep_fingerprint and "probe" not in dep_fingerprint and "LOCKED" not in dep_fingerprint)
+
+    node_cases = (
+        ("prepare_recording_source_assets", build_env_assets,
+         ('"install", "--frozen-lockfile"', '"--dir"', '"run", "build"', '"run", "generate:local-api-types"',
+          "ensure_pnpm_available()")),
+        ("prepare_ios_bridge_source_assets", build_env_ios_bridge,
+         ('"install", "--frozen-lockfile"', '"-r", "build"', "ensure_pnpm_available()")),
+        ("ensure_scrcpy_server_binary", build_env_assets,
+         ('"exec", "fetch-scrcpy-server"', "pnpm_bin: str")),
+        ("copy_recording_runtime_assets", build_env_assets,
+         ("workspace_pnpm_store", "rewrite_runtime_bridge_node_module_symlinks(", "install_bundled_node_runtime(")),
+        ("copy_ios_bridge_runtime_assets", build_env_ios_bridge,
+         ("workspace_pnpm_store", "rewrite_runtime_bridge_node_module_symlinks(", "install_bundled_node_runtime(")),
+        ("recording_source_assets_ready", build_env_assets, ("workspace_pnpm_store", "workspace_lockfile")),
+        ("recording_dependency_fingerprint", build_env_assets, ("workspace_lockfile", "workspace_manifest")),
+        ("recording_runtime_assets_present", build_env_assets, ("sidecars_pnpm_store", "node_version_marker")),
+        ("ios_bridge_source_assets_ready", build_env_ios_bridge, ("workspace_pnpm_store", "ios_bridge_dist")),
+        ("ios_bridge_asset_fingerprint", build_env_ios_bridge, ("workspace_lockfile", "ios_bridge_package_json")),
+    )
+    for name, module, tokens in node_cases:
+        body = module_source(module, name)
+        check(f"P14: {module.__name__.split('.')[-1]}.{name} 只剩上游那一条 pnpm 路",
+              all(token in body for token in tokens), [token for token in tokens if token not in body])
+    rewriter = module_source(build_env_assets, "rewrite_runtime_bridge_node_module_symlinks")
+    check("P13: pnpm store 的软链重写回来了，把指向源仓 store 的链改指 runtime 里的 store",
+          all(token in rewriter for token in ("source_pnpm_store", "runtime_pnpm_store", "relative_to", "symlink_to")))
+    recording_src = module_source(build_env_assets, "prepare_recording_source_assets")
+    build_at = recording_src.find('"run", "build"')
+    check("P13: TS 类型翻在 web build 之前（build 里含 type-check，顺序反了就红）",
+          0 < recording_src.find("generate:local-api-types") < build_at,
+          f"types@{recording_src.find('generate:local-api-types')} build@{build_at}")
+    check("P14: 上游那两个 wrapper 原样转发，我们不替 pnpm 加参数",
+          "pnpm_bin=pnpm_bin" in module_source(build_env, "ensure_scrcpy_server_binary")
+          and "use_pnpm" not in module_source(build_env, "ensure_scrcpy_server_binary"))
+    check("P13: 缺 uv 就是上游那句硬抛，不自己下也不兜底",
+          "missing 'uv' executable" in module_source(build_env, "ensure_uv_available"))
+    check("P13: 要 uv 的地方在链路模块自己身上（打 wheel 与取 icon 模型各抛一次）",
+          all("ensure_uv_available()" in source(f"src/munk/runtime_distribution/{name}.py")
+              for name in ("assembly_common", "install_strategies")))
+
+    mirror_cases = (
+        ("python-build-standalone", build_env, "resolve_pbs_archive", build_env.PBS_MIRROR_BASE_URL),
+        ("bundled node", build_env_assets, "resolve_node_distribution_archive", build_env_assets.NODE_MIRROR_BASE_URL),
+        ("platform-tools", build_env_android, "install_android_platform_tools", build_env_android.PLATFORM_TOOLS_MIRROR_BASE_URL),
+    )
+    for label, module, name, base_url in mirror_cases:
+        body = module_source(module, name)
+        mirror_at = body.find("download_first_available")
+        check(f"P13: {label} 的源顺序写死成镜像先、官方兜底（与探测无关）",
+              base_url.startswith("https://") and "download_first_available" in body
+              and body.find("mirror_url") < mirror_at and "--mirror" not in body and "getenv" not in body,
+              base_url)
+
+    features = {feature.name: feature for feature in registry.FEATURE_SPECS}
+    pointcheck = features.get("pointcheck")
+    check("P13: 点检包进了上游的 feature 注册表（默认开），两条链才会装它",
+          pointcheck is not None and pointcheck.enabled_by_default
+          and pointcheck.package_specs[0].name == "munk-pointcheck-runner"
+          and pointcheck.package_specs[0].default_relpath == "packages/agents/pointcheck-runner",
+          pointcheck.install_mode if pointcheck else "无 pointcheck")
+    openapi_src = module_source(assembly_common, "generate_local_api_openapi")
+    check("P13: 契约的两条腿——openapi 由 runtime 那颗 python 直接跑脚本（根 .venv 缺 recording/pointcheck），TS 类型看 pnpm",
+          "str(runtime_python)" in openapi_src and '"write"' in openapi_src
+          and "ensure_pnpm_available()" in recording_src and "uv_bin" not in openapi_src)
+
+    leftovers = [relative for relative in RETIRED_ENTRY_PATHS if (REPO / relative).exists()]
+    check("P13/P15: 平行入口（setup / 取件 / check_env）、pip 兜底那份钉、假屏幕那条方案（cli/report/回归文件）都已从仓库删除",
+          not leftovers, f"仍在={leftovers}")
+    info("P13: env/ 目录", "已随两份 constraints 一起删掉" if not (REPO / "packages/agents/pointcheck-runner/env").exists()
+         else f"仍在：{sorted(p.name for p in (REPO / 'packages/agents/pointcheck-runner/env').iterdir())}")
+    scanned = REPO / "packages/agents/pointcheck-runner"
+    vendored = {".venv", "node_modules", "__pycache__", "dist", "build"}
+    strays = sorted({f"{path.relative_to(REPO)}: {name}"
+                     for path in scanned.rglob("*")
+                     if path.is_file() and path.suffix in {".py", ".md", ".sh", ".ps1", ".toml", ".json"}
+                     and not vendored & set(path.relative_to(scanned).parts)
+                     and path.name != Path(__file__).name
+                     for name in RETIRED_ENTRY_POINTS if name in path.read_text(encoding="utf-8", errors="ignore")})
+    check("P13/P15: 点检包里没有任何源码或文档还指着被删的入口（新机器只有一条路）", not strays, f"strays={strays[:6]}")
+
+
+class _Probe:
+    """patch_and_record 的两个哨兵：_RECORD 表示"把 run_command 换成记账版"，_MISSING 表示"原来没有这个属性"。"""
+
+    RECORD = object()
+    MISSING = object()
+
+
+def patch_and_record(module: object, patches: dict[str, object], calls: list[list[str]], thunk) -> None:
+    """临时替换模块里的探针与 run_command，跑完原样还回去——只记 argv，一条子进程都不起。"""
+    saved = {name: getattr(module, name, _Probe.MISSING) for name in patches}
+
+    def record(argv, **_kwargs) -> None:
+        calls.append([str(part) for part in argv])
+
+    for name, value in patches.items():
+        setattr(module, name, record if value is _Probe.RECORD else value)
+    try:
+        thunk()
+    finally:
+        for name, value in saved.items():
+            if value is _Probe.MISSING:
+                delattr(module, name)
+            else:
+                setattr(module, name, value)
+
+
+def check_probe_dispatch() -> None:
+    """命令不是纸面上的：Python 侧钉"每条装依赖的 argv 都由 uv 发起"，Node 侧钉 pnpm/npm 两条分支真的各拼各的。
+
+    上面那组钉是源码里的字，这里钉的是 argv——只在本机内存里换 `run_command` 和 `probe_pnpm`，
+    既不碰网络也不起子进程，所以"这台机器装没装 uv/pnpm"不影响结论。
+    """
+    from munk.runtime_distribution import assembly_common, build_env, build_env_assets, build_env_ios_bridge
+
+    runtime_python = Path("/runtime/bin/python")
+    pointcheck_dir = REPO / "packages/agents/pointcheck-runner"
+    fake_uv = "/fake/bin/uv"
+
+    def python_leg() -> None:
+        build_env.sync_project_dependencies(
+            uv_bin=fake_uv, project_dir=REPO, runtime_python=runtime_python, cwd=REPO
+        )
+        build_env.install_editable_project(
+            uv_bin=fake_uv, runtime_python=runtime_python, project_dir=pointcheck_dir, cwd=REPO
+        )
+        build_env.install_wheel_files(
+            uv_bin=fake_uv, runtime_python=runtime_python, wheel_paths=[Path("/w/munk-wheel-py3-none-any.whl")], cwd=REPO
+        )
+        build_env.run_uv_pip_check(uv_bin=fake_uv, runtime_python=runtime_python, cwd=REPO)
+
+    uv_calls: list[list[str]] = []
+    patch_and_record(
+        build_env,
+        {"run_command": _Probe.RECORD, "check_uv_lock": lambda **_kw: None},
+        uv_calls,
+        python_leg,
+    )
+    openapi_calls: list[list[str]] = []
+    patch_and_record(
+        assembly_common,
+        {"run_command": _Probe.RECORD},
+        openapi_calls,
+        lambda: assembly_common.generate_local_api_openapi(runtime_python=runtime_python),
+    )
+    check("P13: 装依赖这几条命令全由 uv 发起，没有一条落在 runtime python 自己的 pip 上",
+          len(uv_calls) == 5 and all(argv[0] == fake_uv for argv in uv_calls),
+          [argv[1:3] for argv in uv_calls])
+    check("P13: 依赖来自 uv export --locked 的临时钉，装与查都带 --python 指向 runtime 那个解释器",
+          any(argv[1:4] == ["export", "--project", str(REPO)] and "--locked" in argv for argv in uv_calls)
+          and any(argv[1:4] == ["pip", "install", "--python"] and str(runtime_python) in argv for argv in uv_calls)
+          and any(argv[1:3] == ["pip", "check"] for argv in uv_calls)
+          and any("-e" in argv and argv[argv.index("-e") + 1] == str(pointcheck_dir) for argv in uv_calls))
+    check("P13: 契约那条腿拼出的是 runtime python 直接跑脚本——那里才装齐 recording 和 pointcheck",
+          openapi_calls == [[str(runtime_python), str(assembly_common.LOCAL_API_OPENAPI_SCRIPT), "write"]],
+          openapi_calls)
+
+    def fail_download(**_kwargs) -> None:
+        raise RuntimeError("simulated download failure")
+
+    def node_leg() -> None:
+        build_env_assets.prepare_recording_source_assets(project_root=REPO, force=True)
+
+    pnpm_calls: list[list[str]] = []
+    patch_and_record(
+        build_env_assets,
+        {"ensure_pnpm_available": lambda: "/fake/bin/pnpm", "run_command": _Probe.RECORD,
+         "download_file_with_detected_proxy": fail_download},
+        pnpm_calls,
+        node_leg,
+    )
+
+    def index_of(argvs: list[list[str]], *tokens: str) -> int:
+        return next((i for i, argv in enumerate(argvs) if all(token in argv for token in tokens)), -1)
+
+    check("P14: 录屏那条腿每条命令都由 pnpm 发起——workspace 一次 frozen-lockfile 安装、--dir 逐个建",
+          pnpm_calls and all(argv[0] == "/fake/bin/pnpm" for argv in pnpm_calls)
+          and pnpm_calls[0] == ["/fake/bin/pnpm", "install", "--frozen-lockfile"]
+          and index_of(pnpm_calls, "--dir", "generate:local-api-types") >= 0
+          and "--legacy-peer-deps" not in " ".join(" ".join(argv) for argv in pnpm_calls),
+          [argv[1:2] + argv[-2:] for argv in pnpm_calls])
+    check("P14: TS 类型仍排在 web build 之前（web build 含 type-check）",
+          0 <= index_of(pnpm_calls, "generate:local-api-types") < index_of(pnpm_calls, "--dir", "build"))
+    check("P14: scrcpy-server 走 pnpm --dir … exec fetch-scrcpy-server 3.3.3",
+          any(argv[-2:] == ["fetch-scrcpy-server", "3.3.3"] and "--" not in argv for argv in pnpm_calls),
+          pnpm_calls[-1:])
+
+    def ios_leg() -> None:
+        build_env_ios_bridge.prepare_ios_bridge_source_assets(project_root=REPO, force=True)
+
+    ios_pnpm: list[list[str]] = []
+    patch_and_record(
+        build_env_ios_bridge,
+        {"ensure_pnpm_available": lambda: "/fake/bin/pnpm", "run_command": _Probe.RECORD},
+        ios_pnpm,
+        ios_leg,
+    )
+    check("P14: ios bridge 只有上游那一套 install --frozen-lockfile + pnpm -r build",
+          ios_pnpm == [["/fake/bin/pnpm", "install", "--frozen-lockfile"], ["/fake/bin/pnpm", "-r", "build"]],
+          ios_pnpm)
 
 
 def check_no_launcher_left() -> None:
@@ -870,11 +1236,13 @@ def main() -> int:
     check_post_run_child_switches()
     check_child_operation_home()
     check_recording_bridge_command()
-    check_recording_bridge_autostart()
+    check_recording_bridge_autostart_is_gone()
     check_plugin_router_mounting()
     check_config_readiness_selfcheck()
     check_ui_entry_profile_is_hardcoded()
     check_plan_verdict_buckets()
+    check_uv_is_the_only_resolver()
+    check_probe_dispatch()
     check_no_launcher_left()
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0

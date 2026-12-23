@@ -2,8 +2,8 @@
 
 > **本仓库的 `pointcheck-local` 分支是二次开发分支**，里面多了一个子项目：
 > [`packages/agents/pointcheck-runner/`](packages/agents/pointcheck-runner/README.md) —— 把 Android 点检表跑成 Munk 的 case，
-> 复用 Munk 自己的 web-ui 做入口和报告。要接手这件事，直接读那份 README 的"现在怎么实验这套系统"，
-> 换机器前置条件看同目录 `ENVIRONMENT.md`，上游补丁与已知缺陷（含两个点不动的按钮）看仓库根 `LOCAL_PATCHES.md`。
+> 复用 Munk 自己的 web-ui 做入口和报告。要接手这件事，直接读那份 README 的"交接五条"和"怎么跑"，
+> 换机器前置条件看同目录 `ENVIRONMENT.md`，上游补丁（P1–P16，每条带 file:line 判据）、已知缺陷（U1–U10，含跑不了的 007/008/009 三行）看仓库根 `LOCAL_PATCHES.md`。
 
 Local-first, self-improving AI testing engine across Android, iOS, and Web.
 
@@ -64,11 +64,13 @@ For docs and updates, visit [munk.sh](https://www.munk.sh/).
 To prepare the local `runtime-dev` environment from source:
 
 ```bash
-python3 scripts/update_uv_locks.py
-python3 scripts/bootstrap_standalone_dev.py --force
+uv run --project . python scripts/update_uv_locks.py
+uv run --project . python scripts/bootstrap_standalone_dev.py --force
 ./dist/runtime-dev/bin/munk doctor
 ./dist/runtime-dev/bin/munk serve --port 16888
 ```
+
+`uv` 是这条链唯一的 Python 依赖解析器（缺了先 `python3 -m pip install --user uv`）；两个脚本都要能 `import munk`，所以入口写成 `uv run --project . python …`，不能是裸 `python3`。
 
 ## Why Munk AI
 
