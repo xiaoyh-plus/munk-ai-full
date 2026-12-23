@@ -51,6 +51,8 @@ from munk.runtime_distribution import (
     dependency_fingerprint,
     ensure_runtime_python,
     ensure_uv_available,
+    generate_local_api_openapi,
+    install_bundled_node_runtime,
     install_wheel_files,
     ios_bridge_asset_fingerprint,
     load_android_platform_tools_pin,
@@ -357,6 +359,9 @@ def _build_release_assembly_context(
     review_enabled = "review" in section_names
     recording_enabled = "recording" in section_names
     runtime_root = target.runtime_root.resolve()
+    # pnpm 由这颗 bundled node 自带的 corepack 提供，录屏和 iOS 两条腿都靠它，所以要先装。
+    if recording_enabled or ios_bridge_enabled:
+        install_bundled_node_runtime(runtime_root=runtime_root, download_dir=args.download_dir.resolve())
     state_path = default_state_path(project_root=ROOT_DIR, kind="release", runtime_root=runtime_root)
     previous_state = load_state(state_path)
     dependency_fp = dependency_fingerprint(
@@ -490,6 +495,7 @@ def _sync_release_python_environment(
                 project_root=ROOT_DIR,
             )
         run_uv_pip_check(uv_bin=uv_bin, runtime_python=runtime_state.runtime_python, cwd=ROOT_DIR)
+    generate_local_api_openapi(runtime_python=runtime_state.runtime_python)
 
 
 def _write_release_manifest_for_target(

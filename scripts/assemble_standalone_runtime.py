@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
@@ -33,7 +32,7 @@ from runtime_release.signing import (  # noqa: E402
     DEFAULT_NOTARIZE_WAIT_SECONDS,
 )
 
-from munk.runtime_distribution import ensure_pnpm_available, ensure_supported_platform  # noqa: E402
+from munk.runtime_distribution import ensure_supported_platform  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -102,20 +101,9 @@ def main() -> int:
         for target in targets:
             _notarize_release_target(args=args, target=target, host_target=host_target)
         return 0
-    if not args.skip_build:
-        pnpm_bin = ensure_pnpm_available()
-        _generate_contracts(pnpm_bin=pnpm_bin)
     for target in targets:
         _assemble_release_target(args=args, target=target, host_target=host_target)
     return 0
-
-
-def _generate_contracts(*, pnpm_bin: str) -> None:
-    subprocess.run(  # noqa: S603
-        [pnpm_bin, "run", "generate:contracts"],
-        cwd=ROOT_DIR,
-        check=True,
-    )
 
 
 if __name__ == "__main__":

@@ -5,7 +5,11 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from munk.runtime_distribution.build_env_downloads import download_file_with_detected_proxy, extract_archive
+from munk.runtime_distribution.build_env_downloads import (
+    download_file_with_detected_proxy,
+    download_first_available,
+    extract_archive,
+)
 from munk.runtime_distribution.build_env_platform import (
     build_pinned_node_distribution_url,
     normalized_platform,
@@ -20,6 +24,10 @@ SCRCPY_SERVER_RELEASE_URL = (
 )
 NODE_RUNTIME_VERSION = "v24.4.1"
 NODE_RUNTIME_VERSION_MARKER_FILE = ".munk-node-runtime-version"
+# nodejs.org 与 npm registry 在部分网络里取不动或取得极慢；镜像只换 host 和 registry，
+# 版本继续由上游的钉版与 pnpm-lock 决定，官方源留在后面兜底。
+NODE_MIRROR_BASE_URL = "https://registry.npmmirror.com/-/binary/node"
+NPM_REGISTRY_MIRROR_URL = "https://registry.npmmirror.com"
 
 
 @dataclass(frozen=True)
@@ -71,9 +79,44 @@ def resolve_node_distribution_archive(
     )
     destination = download_dir / Path(url).name
     if not destination.exists():
-        print(f"downloading bundled node runtime: {url}")
-        download_file_with_detected_proxy(url=url, destination=destination)
+        mirror_url = f"{NODE_MIRROR_BASE_URL}/{NODE_RUNTIME_VERSION}/{destination.name}"
+        print(f"downloading bundled node runtime: {mirror_url} (fallback: {url})")
+        download_first_available(urls=[mirror_url, url], destination=destination)
     return destination
+
+
+def activate_bundled_pnpm(*, node_dir: Path) -> None:
+    """把 pnpm 落到 bundled node 自己的 bin 里，并让本进程先用这颗 node。
+
+    corepack 是 node 官方发行里自带的，所以 pnpm 既不用操作者装、也不读机器上的 PATH；
+    上游那套 `shutil.which("pnpm")` 和 pnpm 起的子进程拿到的都是项目内这一颗。
+    镜像先、官方源兜，和 node / PBS / platform-tools 同一套次序。
+    """
+    node_bin = node_dir / "node.exe" if normalized_platform() == "windows" else node_dir / "bin" / "node"
+    corepack_script = node_dir / "lib" / "node_modules" / "corepack" / "dist" / "corepack.js"
+    if not node_bin.exists() or not corepack_script.exists():
+        raise RuntimeError(f"bundled node cannot provide pnpm: {node_bin} / {corepack_script}")
+    last_error: RuntimeError | None = None
+    for registry in (NPM_REGISTRY_MIRROR_URL, None):
+        env = dict(os.environ)
+        env["COREPACK_HOME"] = str(node_dir / "corepack")
+        env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
+        env["PATH"] = os.pathsep.join([str(node_dir / "bin"), env.get("PATH", "")])
+        if registry:
+            env["COREPACK_NPM_REGISTRY"] = registry
+            env["NPM_CONFIG_REGISTRY"] = registry
+        try:
+            run_command(
+                [str(node_bin), str(corepack_script), "enable", "pnpm", "--install-directory", str(node_dir / "bin")],
+                cwd=node_dir,
+                env=env,
+            )
+        except RuntimeError as exc:
+            last_error = exc
+            continue
+        os.environ.update(env)
+        return
+    raise RuntimeError(f"corepack failed to provide pnpm from {node_dir}: {last_error}")
 
 
 def install_bundled_node_runtime(*, runtime_root: Path, download_dir: Path) -> None:
@@ -93,6 +136,7 @@ def install_bundled_node_runtime(*, runtime_root: Path, download_dir: Path) -> N
     if runtime_paths.node_bin.exists() and target.platform != "windows":
         runtime_paths.node_bin.chmod(0o755)
     runtime_paths.node_version_marker.write_text(f"{NODE_RUNTIME_VERSION}\n", encoding="utf-8")
+    activate_bundled_pnpm(node_dir=runtime_paths.node_dir)
 
 
 def resolve_recording_source_asset_paths(*, project_root: Path) -> RecordingSourceAssetPaths:
@@ -262,6 +306,9 @@ def prepare_recording_source_assets(
     )
     if install_required:
         run_command([pnpm_bin, "install", "--frozen-lockfile"], cwd=workdir)
+    # 前端的类型腿吃 apps/web-ui/openapi/local-api.json，那份 JSON 是调用方在装依赖之后、
+    # 用运行环境那颗 python 生成的；必须在 web build 之前刷新，否则这次构建用的还是上一版的契约。
+    run_command([pnpm_bin, "--dir", str(paths.recording_web_dir), "run", "generate:local-api-types"], cwd=workdir)
     build_web_required = force or install_required or build_web or not paths.recording_web_dist.exists()
     if build_web_required:
         run_command([pnpm_bin, "--dir", str(paths.recording_web_dir), "run", "build"], cwd=workdir)

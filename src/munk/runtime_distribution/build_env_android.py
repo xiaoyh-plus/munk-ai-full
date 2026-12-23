@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from munk.runtime_distribution.build_env_downloads import download_with_proxy_support
+from munk.runtime_distribution.build_env_downloads import download_first_available
 from munk.runtime_distribution.build_env_platform import (
     resolve_android_platform_tools_target_platform,
     resolve_expected_adb_path,
@@ -22,6 +22,9 @@ ADB_URL_FIELD = "url"
 ADB_SHA256_FIELD = "sha256"
 ADB_VERSION_MARKER_FILE = ".munk-android-platform-tools-version"
 SHA256_HEX_LENGTH = 64
+# dl.google.com 在部分网络里取不动；镜像只换 host，资产名继续由 config/build/runtime-version.json 的
+# url 推出，取到以后照样按 sha256 校验，官方源排在后面兜底。
+PLATFORM_TOOLS_MIRROR_BASE_URL = "https://mirrors.cloud.tencent.com/AndroidSDK"
 
 
 @dataclass(frozen=True)
@@ -163,8 +166,9 @@ def install_android_platform_tools(
     download_dir.mkdir(parents=True, exist_ok=True)
     archive_path = download_dir / Path(pin.url).name
     if force or not archive_path.exists():
-        print(f"downloading android platform-tools: {pin.url}")
-        download_with_proxy_support(url=pin.url, destination=archive_path)
+        mirror_url = f"{PLATFORM_TOOLS_MIRROR_BASE_URL}/{archive_path.name}"
+        print(f"downloading android platform-tools: {mirror_url} (fallback: {pin.url})")
+        download_first_available(urls=[mirror_url, pin.url], destination=archive_path)
     verify_android_platform_tools_archive(archive_path=archive_path, expected_sha256=pin.sha256)
     extract_android_platform_tools_archive(
         archive_path=archive_path,

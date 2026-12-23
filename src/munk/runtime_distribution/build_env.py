@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -57,6 +56,9 @@ from munk.runtime_distribution.build_env_assets import (
 )
 from munk.runtime_distribution.build_env_assets import (
     prepare_recording_source_assets as _prepare_recording_source_assets_impl,
+)
+from munk.runtime_distribution.build_env_downloads import (
+    download_first_available,
 )
 from munk.runtime_distribution.build_env_downloads import (
     download_file_with_detected_proxy as _download_file_with_detected_proxy_impl,
@@ -123,6 +125,10 @@ download_file_with_detected_proxy = _download_file_with_detected_proxy_impl
 _load_json_with_detected_proxy = _load_json_with_detected_proxy_impl
 install_bundled_node_runtime = _install_bundled_node_runtime_impl
 
+# python-build-standalone 的 GitHub release 资产在部分网络里取不动；镜像只是换 host，
+# 版本与资产名继续由 config/build/runtime-version.json 钉，官方源留在后面兜底。
+PBS_MIRROR_BASE_URL = "https://registry.npmmirror.com/-/binary/python-build-standalone"
+
 
 @dataclass(frozen=True)
 class RuntimeVersionDefaults:
@@ -178,6 +184,16 @@ def build_pinned_pbs_url(
     )
 
 
+def build_pinned_pbs_mirror_url(
+    *,
+    defaults: RuntimeVersionDefaults,
+    platform_name: str | None = None,
+    arch: str | None = None,
+) -> str:
+    asset_name = Path(build_pinned_pbs_url(defaults=defaults, platform_name=platform_name, arch=arch)).name
+    return f"{PBS_MIRROR_BASE_URL}/{defaults.release_tag}/{asset_name}"
+
+
 def resolve_pbs_archive(
     *,
     download_dir: Path,
@@ -186,11 +202,16 @@ def resolve_pbs_archive(
     arch: str | None = None,
 ) -> Path:
     download_dir.mkdir(parents=True, exist_ok=True)
-    url = build_pinned_pbs_url(defaults=defaults, platform_name=platform_name, arch=arch)
-    destination = download_dir / Path(url).name
+    official_url = build_pinned_pbs_url(defaults=defaults, platform_name=platform_name, arch=arch)
+    destination = download_dir / Path(official_url).name
     if not destination.exists():
-        print(f"downloading python-build-standalone: {url}")
-        urllib.request.urlretrieve(url, destination)  # noqa: S310
+        mirror_url = build_pinned_pbs_mirror_url(
+            defaults=defaults,
+            platform_name=platform_name,
+            arch=arch,
+        )
+        print(f"downloading python-build-standalone: {mirror_url} (fallback: {official_url})")
+        download_first_available(urls=[mirror_url, official_url], destination=destination)
     return destination
 
 

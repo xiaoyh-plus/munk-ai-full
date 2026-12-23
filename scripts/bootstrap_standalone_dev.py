@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +14,7 @@ if str(SRC_DIR) not in sys.path:
 
 from munk.runtime_distribution import (  # noqa: E402
     DEFAULT_DOWNLOAD_DIR,
+    DEV_RUNTIME_ROOT,
     PROJECT_ROOT,
     RUNTIME_VERSION_CONFIG,
     DependencyProject,
@@ -25,13 +25,14 @@ from munk.runtime_distribution import (  # noqa: E402
     default_review_runtime_build_root,
     default_state_path,
     dependency_fingerprint,
-    ensure_pnpm_available,
     ensure_runtime_python,
     ensure_supported_platform,
     ensure_uv_available,
+    generate_local_api_openapi,
     ios_bridge_asset_fingerprint,
     ios_bridge_runtime_assets_present,
     ios_bridge_source_assets_ready,
+    install_bundled_node_runtime,
     install_workspace_editables,
     load_android_platform_tools_pin,
     load_runtime_version_defaults,
@@ -53,7 +54,7 @@ from munk.runtime_distribution import (  # noqa: E402
 )
 
 ROOT_DIR = PROJECT_ROOT
-DEFAULT_RUNTIME_ROOT = ROOT_DIR / "dist" / "runtime-dev"
+DEFAULT_RUNTIME_ROOT = DEV_RUNTIME_ROOT
 DEFAULT_BUILD_CONFIG = ROOT_DIR / "config" / "build" / "build.yaml"
 DEV_TEST_REQUIREMENTS = ("pytest>=8.0.0",)
 
@@ -80,9 +81,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     host_target = ensure_supported_platform()
-    pnpm_bin = ensure_pnpm_available()
     uv_bin = ensure_uv_available()
-    _generate_contracts(pnpm_bin=pnpm_bin)
     defaults = load_runtime_version_defaults(RUNTIME_VERSION_CONFIG)
     build_config = args.build_config.resolve()
     runtime_root = args.runtime_root.resolve()
@@ -140,10 +139,26 @@ def main() -> int:
         for project in editable_projects
         if previous_source_fingerprints.get(project.name) != current_source_fingerprints[project.name]
     }
-    runtime_recording_dependency_fingerprint = recording_dependency_fingerprint(project_root=ROOT_DIR)
-    runtime_recording_web_fingerprint = recording_web_fingerprint(project_root=ROOT_DIR)
-    runtime_recording_bridge_fingerprint = recording_bridge_fingerprint(project_root=ROOT_DIR)
-    runtime_ios_bridge_asset_fingerprint = ios_bridge_asset_fingerprint(project_root=ROOT_DIR)
+    section_names = {str(section["name"]) for section in workspace_sections}
+    selected_project_names = {project.name for project in selected_projects}
+    recording_enabled = "recording" in section_names
+    ios_bridge_enabled = host_target.platform == "macos" and "munk-device-ios-runtime" in selected_project_names
+    # pnpm 由这颗 bundled node 自带的 corepack 提供（见 activate_bundled_pnpm），装完会把 node
+    # 自己的 bin 挂进本进程 PATH，后面 shutil.which("pnpm") 才会命中项目内这一颗而不是机器的。
+    if recording_enabled or ios_bridge_enabled:
+        install_bundled_node_runtime(runtime_root=runtime_root, download_dir=args.download_dir.resolve())
+    runtime_recording_dependency_fingerprint = (
+        recording_dependency_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
+    )
+    runtime_recording_web_fingerprint = (
+        recording_web_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
+    )
+    runtime_recording_bridge_fingerprint = (
+        recording_bridge_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
+    )
+    runtime_ios_bridge_asset_fingerprint = (
+        ios_bridge_asset_fingerprint(project_root=ROOT_DIR) if ios_bridge_enabled else "disabled"
+    )
     needs_dependency_sync = (
         args.force
         or previous_state is None
@@ -182,7 +197,7 @@ def main() -> int:
         run_uv_pip_check(uv_bin=uv_bin, runtime_python=runtime_python, cwd=ROOT_DIR)
 
     _ensure_runtime_test_tools(uv_bin=uv_bin, runtime_python=runtime_python)
-    _install_playwright_browser(runtime_python=runtime_python)
+    generate_local_api_openapi(runtime_python=runtime_python)
     copy_adb_sidecar(
         project_root=ROOT_DIR,
         runtime_root=runtime_root,
@@ -201,44 +216,46 @@ def main() -> int:
         needs_runtime_refresh=needs_runtime_refresh,
         force=args.force,
         target_platform=host_target.platform,
+        recording_enabled=recording_enabled,
         cwd=ROOT_DIR,
     )
-    needs_ios_bridge_source_prepare = (
-        args.force
-        or (
-            previous_state is not None
-            and previous_state.get("ios_bridge_asset_fingerprint") != runtime_ios_bridge_asset_fingerprint
+    if ios_bridge_enabled:
+        needs_ios_bridge_source_prepare = (
+            args.force
+            or (
+                previous_state is not None
+                and previous_state.get("ios_bridge_asset_fingerprint") != runtime_ios_bridge_asset_fingerprint
+            )
+            or not ios_bridge_source_assets_ready(project_root=ROOT_DIR)
         )
-        or not ios_bridge_source_assets_ready(project_root=ROOT_DIR)
-    )
-    if needs_ios_bridge_source_prepare:
-        prepare_ios_bridge_source_assets(
-            project_root=ROOT_DIR,
-            force=(
-                args.force
-                or (
-                    previous_state is not None
-                    and previous_state.get("ios_bridge_asset_fingerprint") != runtime_ios_bridge_asset_fingerprint
-                )
-            ),
-            cwd=ROOT_DIR,
+        if needs_ios_bridge_source_prepare:
+            prepare_ios_bridge_source_assets(
+                project_root=ROOT_DIR,
+                force=(
+                    args.force
+                    or (
+                        previous_state is not None
+                        and previous_state.get("ios_bridge_asset_fingerprint") != runtime_ios_bridge_asset_fingerprint
+                    )
+                ),
+                cwd=ROOT_DIR,
+            )
+        needs_ios_bridge_runtime_refresh = (
+            args.force
+            or needs_runtime_refresh
+            or previous_state is None
+            or (
+                previous_state is not None
+                and previous_state.get("ios_bridge_asset_fingerprint") != runtime_ios_bridge_asset_fingerprint
+            )
+            or not ios_bridge_runtime_assets_present(runtime_root=runtime_root)
         )
-    needs_ios_bridge_runtime_refresh = (
-        args.force
-        or needs_runtime_refresh
-        or previous_state is None
-        or (
-            previous_state is not None
-            and previous_state.get("ios_bridge_asset_fingerprint") != runtime_ios_bridge_asset_fingerprint
-        )
-        or not ios_bridge_runtime_assets_present(runtime_root=runtime_root)
-    )
-    if needs_ios_bridge_runtime_refresh:
-        copy_ios_bridge_runtime_assets(
-            project_root=ROOT_DIR,
-            runtime_root=runtime_root,
-            download_dir=args.download_dir.resolve(),
-        )
+        if needs_ios_bridge_runtime_refresh:
+            copy_ios_bridge_runtime_assets(
+                project_root=ROOT_DIR,
+                runtime_root=runtime_root,
+                download_dir=args.download_dir.resolve(),
+            )
 
     launcher_path = write_launcher(runtime_root=runtime_root, runtime_python=runtime_python)
     write_state(
@@ -261,21 +278,6 @@ def main() -> int:
         joined = ", ".join(str(project.project_dir) for project in section["editable_projects"])
         print(f"{section['name']}: {joined}")
     return 0
-
-
-def _install_playwright_browser(*, runtime_python: Path) -> None:
-    from munk.services.playwright_browser_env import browsers_dir as playwright_browsers_dir
-
-    browsers_path = playwright_browsers_dir()
-    browsers_path.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_path)
-    subprocess.run(  # noqa: S603
-        [str(runtime_python), "-m", "playwright", "install", "chromium"],
-        cwd=ROOT_DIR,
-        env=env,
-        check=True,
-    )
 
 
 def _ensure_runtime_test_tools(*, uv_bin: str, runtime_python: Path) -> None:
@@ -314,14 +316,6 @@ def _runtime_has_supported_pytest(*, runtime_python: Path) -> bool:
         text=True,
     )
     return completed.returncode == 0
-
-
-def _generate_contracts(*, pnpm_bin: str) -> None:
-    subprocess.run(  # noqa: S603
-        [pnpm_bin, "run", "generate:contracts"],
-        cwd=ROOT_DIR,
-        check=True,
-    )
 
 
 def _clean_force_build_artifacts(

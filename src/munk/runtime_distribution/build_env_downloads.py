@@ -65,6 +65,20 @@ def download_with_proxy_support(*, url: str, destination: Path) -> None:
     download_file_with_detected_proxy(url=url, destination=destination)
 
 
+def download_first_available(*, urls: list[str], destination: Path) -> Path:
+    """按给定顺序试源，第一个拿到的胜出：国内镜像排前面，官方源只做兜底。"""
+    failures: list[str] = []
+    for url in urls:
+        try:
+            download_with_proxy_support(url=url, destination=destination)
+            return destination
+        except RuntimeError as exc:
+            destination.unlink(missing_ok=True)
+            failures.append(f"{url}: {exc}")
+    joined = "\n".join(failures)
+    raise RuntimeError(f"every download source failed for {destination.name}:\n{joined}")
+
+
 def curl_available() -> bool:
     return shutil.which("curl") is not None
 

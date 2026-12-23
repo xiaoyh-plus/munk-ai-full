@@ -158,6 +158,20 @@ FEATURE_SPECS: tuple[FeatureSpec, ...] = (
         layer_spec=RuntimeLayerSpec(runtime="local"),
     ),
     FeatureSpec(
+        name="pointcheck",
+        enabled_by_default=True,
+        install_mode="editable",
+        package_specs=(
+            PackageSpec(
+                name="munk-pointcheck-runner",
+                default_relpath="packages/agents/pointcheck-runner",
+                config_section="pointcheck",
+                config_key="runtime_path",
+                layer="pointcheck",
+            ),
+        ),
+    ),
+    FeatureSpec(
         name="knowledge",
         runtime_name="local",
         install_mode="editable",
