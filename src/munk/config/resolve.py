@@ -217,12 +217,6 @@ def resolve_post_run_child_config(config: MunkConfig | None) -> ResolvedPostRunC
     )
 
 
-def resolve_recording_bridge_autostart(config: MunkConfig | None) -> bool:
-    """`munk serve` 是否在启动时就拉起录屏 sidecar。关掉不影响录屏本身——第一次真正录制仍会懒启动。"""
-    section = config.recording_bridge if config is not None else None
-    return True if section is None else bool(section.autostart)
-
-
 def resolve_orchestration_config(config: MunkConfig) -> ResolvedOrchestrationConfig:
     orchestration = config.orchestration
     return ResolvedOrchestrationConfig(

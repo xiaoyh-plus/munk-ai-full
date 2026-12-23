@@ -249,11 +249,6 @@ def serve(
         "--kill-port-conflicts",
         help="Kill listening processes already occupying the requested port before starting serve.",
     ),
-    disable_recording_bridge: bool = typer.Option(
-        False,
-        "--disable-recording-bridge",
-        help="Do not start the recording sidecar with serve. Recording still starts on first use.",
-    ),
 ) -> None:
     _boot_log("serve command invoked")
     from munk.adapters.cli.serve_command import serve_command
@@ -264,7 +259,6 @@ def serve(
         log_level=log_level,
         disable_mcp=disable_mcp,
         kill_port_conflicts=kill_port_conflicts,
-        disable_recording_bridge=disable_recording_bridge,
     )
 
 

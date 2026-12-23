@@ -5,12 +5,10 @@ import os
 import signal
 import subprocess
 import time
-from pathlib import Path
 
 import typer
 
 from munk.adapters.local_api.server import serve_local_api
-from munk.config import load_config_context, resolve_recording_bridge_autostart
 from munk.services.logging_service import setup_persistent_logging
 from munk.services.machine_command_service import MachineCommandService
 from munk.storage_mode import StorageMode, apply_default_home
@@ -18,14 +16,6 @@ from munk.user_data import logs_home
 
 DEFAULT_LOCAL_API_HOST = "127.0.0.1"
 DEFAULT_LOCAL_API_PORT = 16888
-
-
-def _recording_bridge_autostart(*, disable_recording_bridge: bool) -> bool:
-    """命令行只能把它关掉；两边都没说就是上游原本的"serve 启动时拉起 sidecar"。"""
-    if disable_recording_bridge:
-        return False
-    context = load_config_context(None, workspace_root=Path.cwd())
-    return resolve_recording_bridge_autostart(context.config if context is not None else None)
 
 
 def _list_listening_pids(port: int) -> list[int]:
@@ -83,7 +73,6 @@ def serve_command(
     log_level: str = "info",
     disable_mcp: bool = False,
     kill_port_conflicts: bool = False,
-    disable_recording_bridge: bool = False,
 ) -> None:
     apply_default_home(StorageMode.PROFILE)
     serve_log_path = logs_home() / "serve.log"
@@ -107,10 +96,4 @@ def serve_command(
                 f"killed processes occupying port {port} before starting local API: {pid_list}",
                 err=True,
             )
-    serve_local_api(
-        host=host,
-        port=port,
-        log_level=log_level,
-        enable_mcp=not disable_mcp,
-        start_recording_bridge=_recording_bridge_autostart(disable_recording_bridge=disable_recording_bridge),
-    )
+    serve_local_api(host=host, port=port, log_level=log_level, enable_mcp=not disable_mcp)

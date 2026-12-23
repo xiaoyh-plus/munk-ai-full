@@ -14,7 +14,12 @@ from uuid import uuid4
 
 import httpx
 
-from munk.runtime_distribution import resolve_runtime_layout
+from munk.runtime_distribution import (
+    DEV_RUNTIME_ROOT,
+    RecordingRuntimeAssetPaths,
+    resolve_recording_runtime_asset_paths,
+    resolve_runtime_layout,
+)
 
 DEFAULT_RECORDING_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_RECORDING_BRIDGE_PORT = 16900
@@ -120,6 +125,35 @@ class RecordingBridgeManager:
         if node_executable == "node.exe":
             return node_dir / node_executable
         return node_dir / "bin" / node_executable
+
+    def _development_pnpm_bin(self) -> str | None:
+        """开发布局下用哪颗 pnpm：先认装环境链自己下的那颗，宿主 PATH 只在这颗不在时才看。
+
+        本机的宿主 node 是 v22、链路钉的那颗是 v24，让宿主赢会让起桥用的解释器随机器漂。
+        """
+        provisioned = self.provisioned_node_paths()
+        if provisioned is not None:
+            pnpm_name = "pnpm.cmd" if platform.system() == "Windows" else "pnpm"
+            pnpm_path = provisioned.node_bin.parent / pnpm_name
+            if pnpm_path.exists():
+                return str(pnpm_path)
+        return shutil_which("pnpm")
+
+    def provisioned_node_paths(self) -> RecordingRuntimeAssetPaths | None:
+        """链路自己下的那颗 node 在哪：先看当前布局的 sidecars，再看 bootstrap 的默认开发槽位。
+
+        起桥不赌宿主机装没装 node/pnpm：这颗是装环境链按钉住的版本下的，位置固定。
+        """
+        roots: list[Path] = []
+        layout = resolve_runtime_layout()
+        if layout.sidecars_root is not None:
+            roots.append(layout.sidecars_root.parent)
+        roots.append(DEV_RUNTIME_ROOT)
+        for root in roots:
+            paths = resolve_recording_runtime_asset_paths(runtime_root=root)
+            if paths.node_bin.exists():
+                return paths
+        return None
 
     def ensure_running(self) -> None:
         if self._process is not None and self._process.poll() is not None:
@@ -310,6 +344,16 @@ class RecordingBridgeManager:
 
     def _start_process(self, port: int, *, command: list[str]) -> subprocess.Popen[str]:
         env = os.environ.copy()
+        provisioned = self.provisioned_node_paths()
+        if provisioned is not None:
+            node_bin_dir = str(provisioned.node_bin.parent)
+            # bundled 的 bin/pnpm 头一行是 `#!/usr/bin/env node`：不把这颗的 bin 顶到 PATH 前面，它和它拉起的 fastify 都会漂去宿主 node。
+            env["PATH"] = f"{node_bin_dir}{os.pathsep}{env['PATH']}" if env.get("PATH") else node_bin_dir
+            corepack_home = provisioned.node_dir / "corepack"
+            if corepack_home.exists():
+                # 不带这个变量 corepack 会退回宿主 ~/.cache 并联网抓默认 registry。
+                env.setdefault("COREPACK_HOME", str(corepack_home))
+                env.setdefault("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
         env["PORT"] = str(port)
         env["HOST"] = self._host
         env["NODE_ENV"] = env.get("NODE_ENV", "development")
@@ -337,43 +381,24 @@ class RecordingBridgeManager:
                 node_bin,
                 str(self.standalone_bootstrap_path),
             ]
-        pnpm_bin = shutil_which("pnpm")
-        if pnpm_bin is not None:
-            return [
-                pnpm_bin,
-                "--dir",
-                str(self.bridge_project_dir),
-                "exec",
-                "fastify",
-                "start",
-                "-l",
-                "warn",
-                "-a",
-                self._host,
-                "-p",
-                str(port),
-                "dist/app.js",
-            ]
-        # 没有 pnpm 时直接跑 npm 装出来的 fastify-cli：sidecar 的依赖用哪个包管理器装都不影响
-        # node_modules/fastify-cli/cli.js 是否就位，而 `pnpm exec` 只是它自己的找法。
-        node_bin = shutil_which("node")
-        if node_bin is not None and self.fastify_cli_path.exists():
-            return [
-                node_bin,
-                str(self.fastify_cli_path),
-                "start",
-                "-l",
-                "warn",
-                "-a",
-                self._host,
-                "-p",
-                str(port),
-                "dist/app.js",
-            ]
-        raise RecordingBridgeError(
-            "missing local Node.js or pnpm executable for recording bridge; "
-            "node 和 pnpm 只按起 serve 那个进程的 PATH 查找，装在外面就要先把它挂上 PATH"
-        )
+        pnpm_bin = self._development_pnpm_bin()
+        if pnpm_bin is None:
+            raise RecordingBridgeError("missing local Node.js or pnpm executable for recording bridge")
+        return [
+            pnpm_bin,
+            "--dir",
+            str(self.bridge_project_dir),
+            "exec",
+            "fastify",
+            "start",
+            "-l",
+            "warn",
+            "-a",
+            self._host,
+            "-p",
+            str(port),
+            "dist/app.js",
+        ]
 
     def _format_attempt_summary(self, *, port: int, reason: str, command: list[str]) -> str:
         healthz_url = f"{self._build_http_url(port=port)}/healthz"
