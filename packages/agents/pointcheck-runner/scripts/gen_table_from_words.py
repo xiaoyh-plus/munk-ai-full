@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n生成 {len(rows)} 行，能判定 {len(requests)} 行：")
     for request in requests:
         sidecar = getattr(request, "sidecar", None)
-        print(f"  {request.request_id}  {request.title}｜入口 {request.entry or '（自己导航）'}｜"
+        print(f"  {request.request_id}  {request.title}｜跨 App {request.entry or '（无，从首页导航）'}｜"
               f"预期 {request.expected_text}｜判法 {sidecar.kind if sidecar else '引号提取/模型'}")
     usage = getattr(provider, "usage", None) or {}
     print(f"\n本次生成：请求 {getattr(provider, 'calls', 0)} 次"

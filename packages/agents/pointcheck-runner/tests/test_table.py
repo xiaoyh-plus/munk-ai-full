@@ -44,14 +44,16 @@ def test_page_key_prefers_explicit_column_then_module(tmp_path):
 
 def test_entry_column_is_read_and_sanitised(tmp_path):
     path = write(tmp_path, "编号,点检项,预期结果,入口\n"
-                           "001,亮度,页面显示“亮度”,android.settings.DISPLAY_SETTINGS\n"
-                           "002,组件,页面显示“书架”,com.fake.reader/.Bookshelf\n"
-                           "003,危险,页面显示“书架”,am start -a foo; rm -rf /\n")
+                           "001,微信,页面显示“分享成功”,com.tencent.mm\n"
+                           "002,支付宝,页面显示“付款码”,com.eg.android.AlipayGphone\n"
+                           "003,亮度,页面显示“亮度”,android.settings.DISPLAY_SETTINGS\n"
+                           "004,组件,页面显示“书架”,com.fake.reader/.Bookshelf\n"
+                           "005,危险,页面显示“书架”,am start -a foo; rm -rf /\n")
     requests, warnings = table_mod.load_requests(path)
-    assert requests[0].entry == "android.settings.DISPLAY_SETTINGS"
-    assert requests[1].entry == "com.fake.reader/.Bookshelf"
-    assert requests[2].entry == ""
-    assert any("入口写法不合法" in item for item in warnings)
+    assert requests[0].entry == "com.tencent.mm"
+    assert requests[1].entry == "com.eg.android.AlipayGphone"
+    assert [item.entry for item in requests[2:]] == ["", "", ""]
+    assert sum("入口不是包名" in item for item in warnings) == 3
 
 
 def test_unknown_assert_type_warns_and_falls_back(tmp_path):
@@ -118,7 +120,7 @@ def test_long_table_prices_itself_out():
 def test_orphan_expected_value_says_which_column_shifted():
     # 少一个逗号时右边整体左移：提示落进"期望值"，而期望值没配断言类型就没人读——静默，所以必须报出来
     header = ["编号", "模块", "目标页", "入口", "点检项", "操作步骤", "预期结果", "断言类型", "断言目标", "期望值", "提示"]
-    row = ["010", "显示", "显示", "android.settings.DISPLAY_SETTINGS", "排版不错位", "入口直达", "条目对齐", "", "", "", "只给人看的说明"]
+    row = ["010", "显示", "显示和触控", "com.fake.reader", "排版不错位", "首页点「显示和触控」", "条目对齐", "", "", "", "只给人看的说明"]
     assert table_mod.parse_rows([header, row])[1] == []
     shifted = row[:9] + [row[10]]  # 少掉一格，说明挪到期望值
     _, warnings = table_mod.parse_rows([header, shifted])

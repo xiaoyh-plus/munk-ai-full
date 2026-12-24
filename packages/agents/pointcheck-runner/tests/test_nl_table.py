@@ -7,10 +7,10 @@ from pointcheck import nl_table as nl_table_mod
 from pointcheck import table as table_mod
 from pointcheck.provider import MockProvider
 
-EXAMPLE_ENTRY = "com.fake.reader/.MainActivity"
+EXAMPLE_ENTRY = "com.tencent.mm"
 
 
-def csv_row(case_id, *, module="", page="", entry="", title="能打开", procedure="入口直达",
+def csv_row(case_id, *, module="", page="", entry="", title="能打开", procedure="首页点进目标页",
             expected="页面显示“首页”", assert_type="", target="", expected_value="", hint=""):
     """按我们的列顺序拼一行表，给生成侧的用例当"模型该吐出来的东西"。"""
     values = {"case_id": case_id, "module": module, "page": page, "entry": entry, "title": title,
@@ -44,7 +44,7 @@ def test_prompt_carries_the_rules_and_the_reference_tables():
     examples = [("demo.csv", [list(table_mod.CANONICAL_HEADER), csv_row("001")])]
     system, user = nl_table_mod.build_prompt("给 WLAN 设置写几行", examples=examples)
     assert f"每行 {len(table_mod.CANONICAL_HEADER)} 格" in system
-    assert "绝不编造一个入口" in system, "入口只能照需求里给过的写法，不能靠模型想象"
+    assert "绝不编造包名" in system, "入口只能照需求里给过的包名，不能靠模型想象"
     assert "表 demo.csv" in user
     assert "给 WLAN 设置写几行" in user
 

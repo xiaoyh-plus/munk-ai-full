@@ -88,3 +88,21 @@ def test_empty_tree_is_uncertain_not_fail():
 def test_page_signature_mismatch_is_uncertain(screen):
     result = check_mod.check_page_signature(["关于本页"], screen)
     assert (result.status, result.layer) == (UNCERTAIN, "path")
+
+
+def test_a_screen_owned_by_another_package_is_never_a_product_fail():
+    """整屏属于别的 App 时，"这行字不在"不成立——屏面里本来就轮不到我们。"""
+    result = check_mod.off_target("com.fake.reader",
+                                  frame([node("搜索")], activity="com.google.android.settings.intelligence/.Search"))
+    assert (result.status, result.layer) == (UNCERTAIN, "path")
+
+
+def test_off_target_stays_quiet_when_the_screen_is_ours_or_unknown():
+    assert check_mod.off_target("com.a", frame([node("亮度")], activity="com.a/.Settings")) is None
+    # 前台读不出来时不套这条判据，那是另一回事（起点/终点校验管它）
+    assert check_mod.off_target("com.a", frame([node("亮度")])) is None
+
+
+def test_off_target_does_not_trust_a_package_prefix():
+    # com.a 和 com.a.intelligence 是两个 App，按前缀比会把自己认出来
+    assert check_mod.off_target("com.a", frame([], activity="com.a.intelligence/.Search")) is not None

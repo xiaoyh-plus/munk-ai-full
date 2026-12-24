@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 
 from pointcheck.model import (FAIL_PRODUCT, HUMAN, LOCAL, MODEL, PASS, UNCERTAIN, CheckResult)
-from pointcheck.ui import Frame, any_node, checkables_in, clickable_host
+from pointcheck.ui import Frame, any_node, checkables_in, clickable_host, foreground_package
 
 ASSERTION_KINDS = ("exists", "absent", "text_contains", "text_equals", "state_checked",
                    "state_unchecked", "is_enabled", "is_disabled", "count_min")
@@ -138,6 +138,20 @@ def evaluate(assertion: Assertion, frame: Frame) -> CheckResult:
 
 def _count_matching(frame: Frame, needle: str) -> int:
     return sum(1 for node in frame.nodes if needle and (needle in node.text or needle in node.content_desc))
+
+
+def off_target(request_package: str, frame: Frame) -> CheckResult | None:
+    """这一屏的前台包已经不是被测 App —— 屏面归别的包，判不了，也不能判产品失败。
+
+    设备层的屏面只收目标包的节点（`DeviceBackend._nodes`），所以跳出去之后树里剩什么是运气，
+    任何"这行字不在"的结论都不成立。前台是谁由设备的 `app_current()` 问，不按节点面积猜。
+    """
+    foreground = foreground_package(frame.activity)
+    if not request_package or not foreground or foreground == request_package:
+        return None
+    return CheckResult("判定屏在本被测 App 内", request_package, f"前台是 {frame.activity}",
+                       UNCERTAIN, LOCAL, "这一屏已离开被测 App，界面属于别的包，"
+                       "点检项的文字不在我们的屏面里，机器不判", layer="path")
 
 
 def check_page_signature(plan_signature: list[str], frame: Frame) -> CheckResult | None:

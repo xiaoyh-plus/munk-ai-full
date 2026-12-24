@@ -81,30 +81,6 @@ def collect_usage(run_dir: Path) -> dict[str, dict[str, float]]:
 RUN_DIR_RE = re.compile(r"^run_dir=(.+)$", re.MULTILINE)
 
 
-def adb(serial: str | None, *args: str) -> str:
-    cmd = ["adb"] + (["-s", serial] if serial else []) + ["shell"] + list(args)
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
-
-
-def reset_device(serial: str | None, package: str | None, activity: str | None) -> str:
-    """Munk's own reset is force-stop + app_start(package), and AppTarget.activity_name is
-    never read on the launch path, so an OEM Settings page restore cannot be pinned there."""
-    adb(serial, "input", "keyevent", "KEYCODE_HOME")
-    if not package:
-        return ""
-    adb(serial, "am", "force-stop", package)
-    if activity:
-        # Quoted because the device-side shell would otherwise expand a "$" in the
-        # activity name (Settings uses nested classes like .Settings$DisplaySettingsActivity).
-        component = f"'{package}/{activity}'"
-        adb(serial, "am", "start", "-n", component, "--activity-clear-task")
-    else:
-        adb(serial, "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
-    time.sleep(2.0)
-    windows = adb(serial, "dumpsys", "window")
-    return next((line.strip() for line in windows.splitlines() if "mCurrentFocus" in line), "no focus")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--app-id", required=True)
@@ -113,8 +89,6 @@ def main() -> int:
     parser.add_argument("--platform", default="android")
     parser.add_argument("--serial", default=os.environ.get("POINTCHECK_SERIAL"))
     parser.add_argument("--package", default=None)
-    parser.add_argument("--entry-activity", default=os.environ.get("POINTCHECK_ENTRY_ACTIVITY"))
-    parser.add_argument("--no-reset", action="store_true")
     parser.add_argument("--assets-root", type=Path, default=REPO / ".munk" / "assets")
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--max-seconds", type=float, default=None)
@@ -163,8 +137,6 @@ def main() -> int:
     log_path = LOG_DIR / f"{args.app_id}_{args.plan_id}_{args.case_id}_{stamp}.log"
     print(f"budget: {budget_source}")
     print(f"log: {log_path}")
-    if not args.no_reset:
-        print(f"focus after reset: {reset_device(args.serial, args.package, args.entry_activity)}")
 
     started = time.time()
     with log_path.open("w", encoding="utf-8") as log_file:

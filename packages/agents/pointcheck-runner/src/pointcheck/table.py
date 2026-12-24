@@ -36,8 +36,11 @@ CANONICAL_HEADER = ("编号", "模块", "目标页", "入口", "点检项", "操
 CANONICAL_FIELDS = ("case_id", "module", "page", "entry", "title", "procedure", "expected",
                     "assert_type", "target", "expected_value", "hint")
 
-# 入口只许是动作名（android.settings.DISPLAY_SETTINGS）或组件名（包名/.Activity），不进 shell
-ENTRY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{1,119}(?:/\.?[A-Za-z][A-Za-z0-9_.$]{0,119})?$")
+# 入口列只认包名（要打开哪个 App）：设备层能执行的起跳就只有 app_start 一个动作，
+# 动作名（android.settings.XXX）和组件名（包/.Activity）那种直达子页靠的是自己发 adb am start，
+# 我们不发了——那一屏得由操作步骤点进去。首段是 android 的一律按动作名挡掉；
+# 大小写不能当判据（com.eg.android.AlipayGphone 这种带大写的包是真存在的）。
+ENTRY_RE = re.compile(r"^(?!android\.)[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
 
 
 def fingerprint(row: dict[str, str]) -> str:
@@ -156,7 +159,8 @@ def parse_rows(rows: list[list[str]], *, target_package: str = "") -> tuple[list
         sidecar = None
         entry = values["entry"]
         if entry and not ENTRY_RE.match(entry):
-            warnings.append(f"第 {offset} 行入口写法不合法（只认动作名或 包名/组件名），该行改回按包名启动：{entry[:40]}")
+            warnings.append(f"第 {offset} 行入口不是包名（这一列只能写要打开哪个 App，子页靠操作步骤走），"
+                            f"该行按被测包启动：{entry[:40]}")
             entry = ""
         if kind:
             from pointcheck.check import ASSERTION_KINDS
@@ -193,19 +197,3 @@ def parse_rows(rows: list[list[str]], *, target_package: str = "") -> tuple[list
     if len(requests) >= COST_WARNING_ROWS:
         warnings.append(f"这张表 {len(requests)} 行：按 12-18 实测，judge 单行约 4k token / 23s（tool_budget=0），整表按行数乘")
     return requests, warnings
-
-
-def write_template(path: Path) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    rows = [
-        ["001", "首页", "首页", "", "首页能看到“扫一扫”入口", "启动App;进入首页", "首页显示“扫一扫”", "", "", "", "示例行，可删"],
-        ["002", "设置", "设置", "", "推送开关默认打开", "我的 > 设置", "推送开关处于打开状态", "", "", "", ""],
-        ["003", "设置", "设置", "", "列表项数量", "我的 > 设置", "设置页至少 5 条", "", "", "", ""],
-        ["004", "首页", "首页", "", "图标显示正常", "启动App", "图标清晰无错位，显示正常", "", "", "", "主观行：预期只能模型判"],
-        ["005", "显示", "显示", "android.settings.DISPLAY_SETTINGS", "显示页能调亮度", "（入口直达，不用从首页导航）",
-         "页面显示“亮度”", "exists", "亮度", "", "入口列示例：ROM 从首页进不去这一屏时才写"],
-    ]
-    with Path(path).open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(CANONICAL_HEADER)
-        writer.writerows(rows)

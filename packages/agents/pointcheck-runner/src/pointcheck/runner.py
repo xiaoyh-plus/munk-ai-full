@@ -19,7 +19,7 @@ from pointcheck.backend import Backend, DeviceError
 from pointcheck.model import (BLOCKED_ENVIRONMENT, ERROR_AUTOMATION, FAIL_PRODUCT, HUMAN, LOCAL, MODEL, PASS, UNCERTAIN,
                    CheckResult, Evidence, Plan, Request, RunResult, Step, StepRecord)
 from pointcheck.provider import LlmError
-from pointcheck.ui import Frame, ground, pick
+from pointcheck.ui import Frame, foreground_package, ground, pick
 
 
 @dataclass
@@ -107,8 +107,9 @@ def _act(backend: Backend, step: Step, frame: Frame) -> tuple[bool, str, list[st
         described = [item.node.describe() for item in candidates]
         if chosen is None:
             if not candidates:
-                cover = (f"，但这一屏上面压着非目标 App 的窗口（{'、'.join(frame.foreign_packages)}）"
-                         if frame.foreign_packages else "")
+                foreground = foreground_package(frame.activity)
+                cover = (f"，但这一屏的前台已经是 {frame.activity}"
+                         if foreground and foreground != backend.package else "")
                 return False, f"这一屏找不到可点的“{step.find}”{cover}", described
             return False, f"“{step.find}”匹配到 {len(candidates)} 个可点控件，无法唯一定位", described
         x, y = chosen.node.center()
@@ -227,7 +228,7 @@ def _start(request: Request, backend: Backend, opts: Options, result: RunResult,
         if frame.activity != carry.activity or frame.signature() != carry.signature:
             reusable = False
             result.reuse_note = "上一项结束时的那一屏自己变了（弹窗/刷新），本项改为复位重跑"
-        elif request.target_package and frame.activity and not frame.activity.startswith(request.target_package):
+        elif request.target_package and foreground_package(frame.activity) not in ("", request.target_package):
             raise DeviceError(f"接续屏不在目标 App（当前 {frame.activity}）")
         else:
             result.reused_start = True
@@ -236,12 +237,11 @@ def _start(request: Request, backend: Backend, opts: Options, result: RunResult,
             return frame
     if opts.reset_first:
         backend.reset()
-        if request.entry:
-            backend.launch_entry(request.entry)
-        elif request.target_package:
-            backend.launch(request.target_package)
+        entry = request.entry or request.target_package
+        if entry:
+            backend.launch(entry)
     frame = _settle(backend, opts)
-    if request.target_package and frame.activity and not frame.activity.startswith(request.target_package):
+    if request.target_package and foreground_package(frame.activity) not in ("", request.target_package):
         raise DeviceError(f"复位后不在目标 App（当前 {frame.activity}）")
     result.evidence.append(Evidence(f"{frame.label}#start", "frame", frame.screenshot, "", f"起点 {frame.activity}"))
     return frame
@@ -250,6 +250,12 @@ def _start(request: Request, backend: Backend, opts: Options, result: RunResult,
 def _judge(request: Request, backend: Backend, provider, opts: Options, result: RunResult) -> None:
     frame = _settle(backend, opts)
     result.evidence.append(Evidence(f"{frame.label}#final", "frame", frame.screenshot, "", "判定所在屏"))
+    off = check_mod.off_target(request.target_package, frame)
+    if off is not None:
+        result.checks.append(off)
+        result.status = UNCERTAIN
+        result.reason = f"判定那一屏不在被测 App 内（当前 {frame.activity}）"
+        return
     signature = check_mod.check_page_signature(result.plan.page_signature if result.plan else [], frame)
     if signature is not None:
         result.checks.append(signature)

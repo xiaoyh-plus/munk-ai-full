@@ -42,14 +42,23 @@ def test_other_encoding_raises_instead_of_reading_mojibake():
 def test_sidecar_and_entry_reach_source_metadata():
     requests, warnings = table_mod.parse_requests(
         "编号,模块,目标页,入口,点检项,操作步骤,预期结果,断言类型,断言目标,期望值,提示\n"
-        "010,显示,显示,android.settings.DISPLAY_SETTINGS,能调亮度,,页面显示“亮度”,exists,亮度,,入口直达\n")
+        "010,分享,分享回跳,com.tencent.mm,能跳出去,,首页显示“分享成功”,exists,分享成功,,跨 App 起跳\n")
     assert warnings == []
     case = table_plan_mod.to_case(requests[0])
-    assert case["source_metadata"]["entry"] == "android.settings.DISPLAY_SETTINGS"
+    assert case["source_metadata"]["entry"] == "com.tencent.mm"
     assert case["source_metadata"]["assert_type"] == "exists"
-    assert case["source_metadata"]["assert_target"] == "亮度"
-    assert case["preconditions"] == ["显示", "入口直达"]
-    assert case["expected"] == ["页面显示“亮度”"]
+    assert case["source_metadata"]["assert_target"] == "分享成功"
+    assert case["preconditions"] == ["分享", "跨 App 起跳"]
+    assert case["expected"] == ["首页显示“分享成功”"]
+
+
+def test_action_and_component_entries_are_rejected():
+    """入口列只剩"打开哪个 App"：动作名和组件那种直达子页要靠自己的 adb，不再收。"""
+    for entry in ("android.settings.DISPLAY_SETTINGS", "com.android.settings/.SubSettings"):
+        requests, warnings = table_mod.parse_requests(
+            f"编号,入口,点检项,预期结果\n010,{entry},能调亮度,页面显示“亮度”\n")
+        assert requests[0].entry == ""
+        assert any("入口不是包名" in item for item in warnings), entry
 
 
 def test_raw_plan_carries_what_the_importer_requires():

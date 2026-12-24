@@ -28,8 +28,9 @@ bootstrap 里 `uv lock --check` 是硬门禁，lock 不一致环境就建不下�
 | 磁盘 / PyPI | 必需 | 目标分区 ≥ 3 GB；直连或镜像 | opencv / onnxruntime / pydantic-ai 装不下 |
 | munk 源码 | 必需 | 基线 v0.34.1 全量历史（**别 `--depth 1`**） | `munk-*` 在 PyPI 上不存在，只能从源码可编辑安装；浅克隆往新仓推会被拒（`remote unpack failed: index-pack failed`），已浅了就 `git fetch --unshallow <上游地址>` |
 | LLM 端点 + 配置 | 必需 | OpenAI 兼容端点可达；profile 的 `config.yaml` 有 base_url / model / api_key | 规划、执行、判定全部不可用 |
-| adb + 已授权设备 | 条件必需 | bootstrap 取到仓库内 `android-adb/<os>/platform-tools/`；手机开 USB 调试并授权（`emulator-5554` 出现即已授权） | 执行链只有真机这一条路，缺它整条跑不了（单测不需要设备）。**Munk 的设备列表只认仓库内那一份 adb 且不回退 PATH**，缺件时 android 落在 `/v1/devices` 的 `data.discovery_failures`。取法、源顺序、为什么别设 `MUNK_ADB_PATH`，判据在 `LOCAL_PATCHES.md` "运行期依赖"第 7 条 |
+| adb + 已授权设备 | 条件必需 | bootstrap 取到仓库内 `android-adb/<os>/platform-tools/`；手机开 USB 调试并授权（`emulator-5554` 出现即已授权） | 执行链只有真机这一条路，缺它整条跑不了（单测不需要设备）。**Munk 的设备列表只认仓库内那一份 adb 且不回退 PATH**，缺件时 android 落在 `/v1/devices` 的 `data.discovery_failures`。取法、源顺序、为什么别设 `MUNK_ADB_PATH`，判据在 `LOCAL_PATCHES.md` "运行期依赖"第 4 条 |
 | `detect.onnx` | 条件必需 | 77 MB，perception 包内 `resources/models/detect/`（gitignore），bootstrap 自动取 | perception engine **构造期**就要它：缺了 run 死在 context prepare（`[ONNXRuntimeError] 3 NO_SUCHFILE`），而那时规划那一发可能已经烧过 token |
+| 知识 embed 模型 `nomic-embed-text-v1.5` | 建 App / 用知识召回才要 | `runtime-version.json` 的 `knowledge_embed_model`，上游 bootstrap 的 `prepare_workspace_external_assets()` 取并验 sha256，落 knowledge-runtime-local 包内 `resources/models/`（gitignore） | 缺了 `POST /v1/apps` 报 422（`build_service.py:153-159` 的 `knowledge embedding model directory not found`），知识卡片读侧也走同一个模型；点检判定本身不用它 |
 | Node / npm / pnpm | 不需要装 | — | Node 侧只有一条 pnpm 路，pnpm 来自链路自己下的那颗 bundled node，registry 同样镜像先、官方兜。缺页面只影响浏览器里的报告页：路由返回 503，API 与判定不受影响 |
 | iOS / Xcode | 不需要 | — | 只做 Android 点检 |
 
@@ -43,13 +44,13 @@ profile 根：Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Su
 ```yaml
 local:
   runner_runtime:
-    runtime_name: pointcheck          # 少了这条，每行都撞 runtime 冲突（P9）
+    runtime_name: pointcheck          # 少了这条，每行都撞 runtime 冲突（P8）
   agents:
     judge:
       tool_budget: 0                  # P2，为省额度设的，正式用要回上游的 2
   post_run:
-    knowledge_post_action: false      # P10，开回要先补 91 MB embedding，否则烧一轮 token 再报缺模型（U8）
-    optimize_case: false              # P10
+    knowledge_post_action: false      # P9，关的是每条失败行多烧的那一发 LLM 和它写出的不可信卡片
+    optimize_case: false              # P9
 ```
 
 加模型通道那几行（base_url / model / api_key，属账号，不进仓也不进日志）。
@@ -64,15 +65,15 @@ local:
 ## 换机器时的已知约束
 
 - **源码获取**：国内直连 `git clone` 会中断，用 `https://ghfast.top/` 前缀。
-- **换基线时核对哪些补丁**：`git diff v0.34.1 -- <路径>` 逐条量，判据都在 `LOCAL_PATCHES.md`。优先看 P16（起桥用链路自己下的那颗 node/pnpm——上游若自己改成这个做法就撤掉我们的 dev 分支）、
-  P3/P6/P5（接口与进度上报的三处根治）、P9/P10/P2（三个配置键）。**台账里那三条从未落地的登记不在 diff 里**，它们是"未改的上游事实"，不需要在新基线上"重新打"。
+- **换基线时核对哪些补丁**：`git diff v0.34.1 -- <路径>` 逐条量，判据都在 `LOCAL_PATCHES.md`。优先看 P15（起桥用链路自己下的那颗 node/pnpm——上游若自己改成这个做法就撤掉我们的 dev 分支）、
+  P3/P4/P5（接口、页面、进度上报的三处根治）、P8/P9/P2（三个配置键）。**台账里那三条从未落地的登记不在 diff 里**，它们是"未改的上游事实"，不需要在新基线上"重新打"。
 - **许可证**：`License.txt` 为 Apache-2.0；`pyproject.toml` 里的 AGPLv3 classifier 是上游元数据笔误，不构成许可障碍。
 - **控制台编码**：Windows 默认 GBK，脚本内已强制 UTF-8；手工跑 CLI 出现编码报错时设 `PYTHONIOENCODING=utf-8`。
-- **执行设备**：这台 macOS 上唯一端到端跑通过的执行面是本机 **Android 16 模拟器**（`emulator-5554`，`persist.sys.locale=zh-Hans-CN`，一行 22–25 s）；
+- **执行设备**：这台 macOS 上唯一端到端跑通过的执行面是本机 **Android 16 模拟器**（`emulator-5554`，`persist.sys.locale=zh-Hans-CN`）；
   PAX A960 的观测/注入通道是 EMM 侧可动的策略，M9200 直接拒注入。换机器后先做三件零 token 的事：`adb devices`、
-  `adb exec-out screencap -p > /tmp/x.png`、`adb shell uiautomator dump --windows /sdcard/p.xml`。
-- **AOSP-16 的 `adb shell input text` 打不进中文**（rc=255，`InputShellCommand.sendText:393` NPE，本机实测 ASCII 通 / CJK 不通）：
-  需要打字的行会硬中止在 `type_text`。细节与决策在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
+  `adb exec-out screencap -p > /tmp/x.png`、`uv run --project . python packages/agents/pointcheck-runner/scripts/check_reset.py --package <被测包名> --serial <那台>`（起真句柄、抓每一屏、打印落在哪个 activity）。
+- **中文打字走上游设备句柄的自动化输入法**（P16）：`adb shell input text` 在 AOSP-16 上打不进中文（rc=255，`InputShellCommand.sendText:393` NPE），
+  现在 `type_text` 不调那条命令；模拟器实测中文写入成功、打完 IME 还原。**未验**：真机上走完整 runner 的打字行。细节在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
 - **模拟器要切成简体中文**：默认 en-US 时屏面是 `Wi‑Fi`（中间 U+2011）、`Media volume`，表里的中文断言一条都不命中。
 - **公司 LLM 网关**：若要求自定义签名头，先试配置里的 `extra_headers`；仅当签名值是静态串时可用，HMAC/时间戳类签名需要上游支持。
 - 本包脚本认仓库根靠 `scripts/_bootstrap.py`：从脚本位置往上找同时有 `src/munk` 与 `packages` 的目录，找不到就抛。
@@ -82,8 +83,8 @@ local:
 | 东西 | 来源 |
 |---|---|
 | Python 环境、`dist/runtime-dev`、启动器 | 跑一次 bootstrap |
-| `apps/web-ui` 的 `node_modules` 与 `dist`（gitignore） | bootstrap 装并建（根 `pnpm install --frozen-lockfile` → 契约翻成 TS 类型 → `build`）。只想重出页面就重跑 bootstrap，**不带任何构建变量**：菜单收敛写死在 `apps/web-ui/src/shared/lib/uiProfile.ts`（P7） |
-| 录屏 sidecar 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | bootstrap 一起装建，用的 pnpm 来自链路自己下的那颗 node。**起桥不需要你配 node**：启动器 export `MUNK_RUNTIME_ROOT` → distribution 布局直接用 runtime 里那颗 bundled node 跑 `standalone_bootstrap.js`；开发布局也先认链路下的那颗 `bin/pnpm`（P16）。两条都不看宿主 PATH |
+| `apps/web-ui` 的 `node_modules` 与 `dist`（gitignore） | bootstrap 装并建（根 `pnpm install --frozen-lockfile` → 契约翻成 TS 类型 → `build`）。只想重出页面就重跑 bootstrap，**不带任何构建变量**：菜单收敛写死在 `apps/web-ui/src/shared/lib/uiProfile.ts`（P6） |
+| 录屏 sidecar 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | bootstrap 一起装建，用的 pnpm 来自链路自己下的那颗 node。**起桥不需要你配 node**：启动器 export `MUNK_RUNTIME_ROOT` → distribution 布局直接用 runtime 里那颗 bundled node 跑 `standalone_bootstrap.js`；开发布局也先认链路下的那颗 `bin/pnpm`（P15）。两条都不看宿主 PATH |
 | 两份运行期产物（adb、`detect.onnx`） | bootstrap 自动取，源顺序写死"镜像先、官方兜"，**不用带参数**；都不通时把归档丢进 `dist/runtime-build/downloads/` 再跑一次 |
 | profile 的 `config.yaml`（模型通道 + 上面那四个 key） | 手填一次 |
 | A2 导入出来的 plan | 重跑 A2 或页面「导入」，会得到**新的 plan_id** |

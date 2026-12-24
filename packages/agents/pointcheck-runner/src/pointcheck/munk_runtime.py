@@ -16,8 +16,8 @@ from munk.running.health import RunnerRuntimeHealth
 from munk.running.models import RunnerRuntimeOutput, build_runner_runtime_result_data
 from munk.token_usage import TokenUsage
 
+from pointcheck.backend import DeviceBackend
 from pointcheck.model import BLOCKED_ENVIRONMENT, ERROR_AUTOMATION, PASS, Request, to_dict
-from pointcheck.munk_backend import open_backend
 
 RUNTIME_ID = "pointcheck"
 DEFAULT_SCRIPT = str(Path(__file__).resolve().parent / "fixtures" / "device_settings_script.json")
@@ -37,7 +37,7 @@ def case_to_request(case: Any, *, target_package: str, warnings: list[str]) -> R
     guidance = getattr(case, "ai_guidance", None)
     entry = (meta.get("entry") or "").strip()
     if entry and not _entry_ok(entry):
-        warnings.append(f"入口写法不合法，本条改回按包名启动：{entry[:40]}")
+        warnings.append(f"入口列只认包名（要打开哪个 App），本条按被测包启动：{entry[:40]}")
         entry = ""
     request = Request(
         request_id=str(case.case_id),
@@ -302,9 +302,9 @@ class PointcheckRunnerRuntime:
 
         target_package = _target_package(request)
         our_request = case_to_request(request.case, target_package=target_package, warnings=warnings)
-        backend = open_backend(context.device, package=target_package,
-                               artifact_dir=_frames_dir(context.managed_paths))
-        warnings.append("设备动作与抓取走 adb：u2 在设备上起的 server 占住 UiAutomation，抓取前会释放它（否则全窗口 dump 被 SIGKILL）")
+        backend = DeviceBackend(package=target_package, device=context.device,
+                                artifact_dir=_frames_dir(context.managed_paths))
+        warnings.append("设备动作全走 Munk 选中的那颗 uiautomator2 句柄（抓屏/打字/点按/截图/起停 App）")
         try:
             provider, channel_notes = build_provider(self.resolved_config)
         except Exception as exc:  # noqa: BLE001 - 通道没配好是执行失败，要让页面看见原因而不是 500
@@ -314,11 +314,11 @@ class PointcheckRunnerRuntime:
             return self._fail(request, context, started, "开始前已收到停止请求", warnings)
 
         from pointcheck.runner import Options, run_rows
-        # 复位是 Munk 的 start_state 在做（unlock + app_reset），这里不再 force-stop/启动第二次。
-        # 剩下它做不到的只有一件：表里声明了"入口"的行要直达目标页，那是一条 am start，不是复位。
-        if our_request.entry:
-            backend.launch_entry(our_request.entry)
-            warnings.append(f"入口直达 {our_request.entry}（复位由 Munk 做，这里只补直达启动）")
+        # 复位与被测 App 的冷启动都是 Munk 的 start_state 在做（unlock + app_stop + app_start），
+        # 这里只补它覆盖不到的一件：入口列写的是另一个 App，要先跳到那个 App 再走位。
+        if our_request.entry and our_request.entry != target_package:
+            backend.launch(our_request.entry)
+            warnings.append(f"从 {our_request.entry} 起跳（被测 App 的复位与冷启动由 Munk 做）")
         opts = Options(reset_first=False, grade_with_model=True, reuse_screen=False, group_by_page=False,
                        step_limit=int(getattr(getattr(request.case, "budget", None), "max_steps", 0) or 40),
                        sleeper=_cancellable_sleeper(cancel_controller))

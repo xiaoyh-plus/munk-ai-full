@@ -18,10 +18,10 @@ from pointcheck.table_import_api import build_table_import_router  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[1] / "src" / "pointcheck" / "fixtures"
 
-EXAMPLE_ENTRY = "com.fake.reader/.MainActivity"
+EXAMPLE_ENTRY = "com.tencent.mm"
 
 
-def csv_row(case_id, *, module="", page="", entry="", title="能打开", procedure="入口直达",
+def csv_row(case_id, *, module="", page="", entry="", title="能打开", procedure="首页点进目标页",
             expected="页面显示“首页”", assert_type="", target="", expected_value="", hint=""):
     values = {"case_id": case_id, "module": module, "page": page, "entry": entry, "title": title,
               "procedure": procedure, "expected": expected, "assert_type": assert_type,
@@ -99,7 +99,7 @@ def post_table(table, **kwargs):
 
 
 def test_table_lands_on_the_importer_and_reports_warnings(table_route):
-    text = "编号,点检项,入口\n001,亮度,android.settings.DISPLAY_SETTINGS\n"
+    text = "编号,点检项,入口\n001,亮度,com.tencent.mm\n"
     # 浏览器里 FileReader.readAsDataURL 交出来的就是带前缀的这一串，路由得认
     response = table_route.client.post("/v1/pointcheck/plans:import-table",
                                        json=post_table(text, name="settings 点检", file_name="settings.csv",
@@ -165,11 +165,11 @@ def test_generated_cases_pass_upstream_normalisation(table_route):
 
     table_route.client.post("/v1/pointcheck/plans:import-table",
                             json=post_table("编号,模块,目标页,点检项,操作步骤,预期结果\n"
-                                            "001,显示,显示,能调亮度,入口直达,页面显示“亮度”\n"))
+                                            "001,显示,显示和触控,能调亮度,首页点「显示和触控」,页面显示“亮度”\n"))
     normalized = PlanImportService()._normalize_cases(table_route.recorder.calls[0]["raw_plan"]["cases"])  # noqa: SLF001
     assert normalized[0].case_id == "001"
     assert normalized[0].start_state.mode == "reset"
-    assert normalized[0].source_metadata["page"] == "显示"
+    assert normalized[0].source_metadata["page"] == "显示和触控"
 
 
 def post_words(**kwargs):

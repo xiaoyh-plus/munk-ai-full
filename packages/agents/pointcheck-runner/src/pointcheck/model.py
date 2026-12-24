@@ -41,7 +41,7 @@ class Request:
     row_no: int = 0
     origin_fingerprint: str = ""
     page: str = ""
-    # 表里写的入口意图（动作名或组件名）：复位时用它直达目标页，比"启动 App 再导航"落点稳定
+    # 表里写的入口 App（包名）：复位后先打开的是它，只在"从别的 App 跳进来"时才需要填
     entry: str = ""
 
 

@@ -1,40 +1,26 @@
-"""设备层：只有真机 adb 这一条路。
+"""设备层：每一句都走 Munk 选中的那颗设备句柄，包里不再自己发 adb。
 
-执行链挂在 Munk 的 runner 插槽上，跑的时候必须有设备；没有手机的验证只剩单测，
-不再有"假屏幕跑整张表"那种方案（见 README 的验证边界）。
+句柄就是上游的 `AndroidDevice`（底下是 uiautomator2）：抓屏 `capture_observation_tree()`、
+打字 `input_text()`、点按 `click()`、返回 `press("back")`、滚动 `scroll()`、屏幅 `window_size()`、
+前台页 `app_current()`、起停 App `app_start()` / `app_stop()`、截图 `screenshot_bgr()`。
+截图落盘抄上游自己的写法（`cv2.imwrite` 那颗 BGR ndarray，见
+`packages/agents/runner-agent-runtime-local/src/munk_runner_local/loop_step_planning.py:95`）。
+
+Munk 那边另外白捡：设备选择与占用、屏幕解锁、跑前 `app_stop` + `app_start` 复位、产物目录、日志采集。
+执行链挂在 Munk 的 runner 插槽上，跑的时候必须有设备；没有手机的验证只剩单测
+（见 README 的验证边界）。
 """
 from __future__ import annotations
 
-import re
-import subprocess
 import time
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Callable, Protocol
 
-from pointcheck.ui import Frame, Node, parse_windows
+import cv2
+
+from pointcheck.ui import Frame, Node, parse_uiautomator
 
 CAPABILITIES = ("observe", "screenshot", "tap", "type", "back", "scroll", "launch")
-
-DUMP_PATH = "/data/local/tmp/pointcheck_window_dump.xml"
-# 设备端 server 被杀到 UiAutomation 真正释放之间有一小段窗口
-UI_AUTOMATION_RELEASE_WAIT = 0.6
-# 各家 uiautomator2 分支在设备上起的 java server 的进程签名（按 cmdline 匹配，不用包名服务名）
-UI_AUTOMATION_SERVER_PATTERNS = ("com.wetest.uia2.Main", "u2.jar", "com.github.uiautomator")
-# 滤掉的非目标窗口只有大到可能盖住操作面时才值得报出去（状态栏/导航条不算）
-OVERLAY_RATIO = 0.25
-
-
-# Android 12 以下 mCurrentFocus 在 window 里，13+ 之后各厂商挪位置不一样，逐条试探，取第一条命中的
-ACTIVITY_QUERIES = (
-    (("shell", "dumpsys window windows | grep -m1 mCurrentFocus"),
-     r"mCurrentFocus[^\n]*?\b([\w.]+/[\w.$]+)"),
-    (("shell", "dumpsys activity activities | grep -m1 topResumedActivity"),
-     r"topResumedActivity[^\n]*?\b([\w.]+/[\w.$]+)"),
-    (("shell", "dumpsys activity activities | grep -m1 mResumedActivity"),
-     r"mResumedActivity[^\n]*?\b([\w.]+/[\w.$]+)"),
-)
-
-TEXT_SAFE = re.compile(r"[^A-Za-z0-9_.@:\-\u4e00-\u9fff]")
 
 
 class DeviceError(RuntimeError):
@@ -51,173 +37,92 @@ class Backend(Protocol):
     def back(self) -> None: ...
     def scroll(self, direction: str) -> None: ...
     def launch(self, package: str) -> None: ...
-    def launch_entry(self, entry: str) -> None: ...
     def reset(self) -> None: ...
 
 
-def _adb_prefix(adb_path: str, serial: str) -> list[str]:
-    cmd = [adb_path]
-    if serial:
-        cmd += ["-s", serial]
-    return cmd
-
-
-class AdbBackend:
-    def __init__(self, *, package: str, serial: str = "", adb_path: str = "adb",
-                 artifact_dir: Path | None = None, timeout: float = 20.0) -> None:
+class DeviceBackend:
+    def __init__(self, *, package: str, device: Any, artifact_dir: Path | None = None) -> None:
         self.package = package
-        self.serial = serial
-        self.adb_path = adb_path
+        self.device = device
         self.artifact_dir = artifact_dir or Path(".")
-        self.timeout = timeout
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
         self._shot_index = 0
-        self._screen_size: tuple[int, int] | None = None
 
     def capabilities(self) -> tuple[str, ...]:
         return CAPABILITIES
 
-    def _run(self, args: list[str], *, binary: bool = False) -> str | bytes:
-        cmd = _adb_prefix(self.adb_path, self.serial) + args
+    def _call(self, what: str, action: Callable[..., Any], *args: Any) -> Any:
+        """句柄那边抛什么是它的自由，对 runner 只有一种形状：设备失败。"""
         try:
-            done = subprocess.run(cmd, capture_output=True, timeout=self.timeout, check=False)
-        except FileNotFoundError as exc:
-            raise DeviceError(f"找不到 adb：{self.adb_path}（先装 platform-tools 或写全路径）") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise DeviceError(f"adb 超时：{' '.join(args)}") from exc
-        if done.returncode != 0:
-            detail = (done.stderr or b"").decode("utf-8", "replace").strip()
-            raise DeviceError(f"adb 失败({done.returncode}) {detail[:200]}")
-        return done.stdout if binary else done.stdout.decode("utf-8", "replace")
-
-    def screen_size(self) -> tuple[int, int]:
-        if self._screen_size:
-            return self._screen_size
-        out = str(self._run(["shell", "wm", "size"]))
-        match = re.search(r"(\d+)x(\d+)", out)
-        if not match:
-            raise DeviceError(f"读不到屏幕尺寸：{out[:120]}")
-        self._screen_size = (int(match.group(1)), int(match.group(2)))
-        return self._screen_size
+            return action(*args)
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceError(f"{what}失败：{exc}") from exc
 
     def current_activity(self) -> str:
-        for args, pattern in ACTIVITY_QUERIES:
-            try:
-                out = str(self._run(list(args)))
-            except DeviceError:
-                continue
-            match = re.search(pattern, out)
-            if match:
-                return match.group(1)
-        return ""
-
-    DUMP_VARIANTS = (["uiautomator", "dump", "--windows", DUMP_PATH], ["uiautomator", "dump", DUMP_PATH])
-
-    def _dump_xml(self) -> str:
-        """优先全窗口 dump：分栏 App 的另一栏是独立窗口，活动窗口 dump 里根本没有它。
-
-        --windows 不支持（老 ROM）或失败时退回单窗口 dump，观测面小一点但不崩。
-        两轮都拿不到 XML 时先释放 UiAutomation 槽位再试——宿主框架（uiautomator2 一类）
-        在设备上起的 java server 会独占这个全局唯一的槽位，把 dump 直接 SIGKILL 掉。
-        """
-        for attempt in range(2):
-            for args in self.DUMP_VARIANTS:
-                text = self._try_dump(args)
-                if text is not None:
-                    return text
-            if attempt == 0:
-                self._free_ui_automation()
-        raise DeviceError("uiautomator dump 没有返回 XML（界面还在动画中、该 App 禁止抓取，或 UiAutomation 被占用）")
-
-    def _try_dump(self, args: list[str]) -> str | None:
+        """这一屏归谁问设备拿（`app_current` 给的 `包/Activity`）；问不到就当不知道，不把整屏抓取判失败。"""
         try:
-            self._run(["shell", "rm", "-f", DUMP_PATH])
-            self._run(["shell"] + args)
-            raw = self._run(["exec-out", "cat", DUMP_PATH], binary=True)
-            assert isinstance(raw, bytes)
-            text = raw.decode("utf-8", "replace")
-            return text if "<node" in text else None
-        except (DeviceError, AssertionError, UnicodeDecodeError):
-            return None
+            state = self.device.app_current()
+        except Exception:  # noqa: BLE001 - 前台读不到不影响这一屏本身抓得到
+            return ""
+        return str(getattr(state, "surface_identity", "") or "")
 
-    def _free_ui_automation(self) -> None:
-        """放掉占住 UiAutomation 的设备端 server，并把"释放成功"交给下一轮 dump 去验。
+    def _hierarchy(self) -> str:
+        """抓这一屏的 XML。抓不到必须报错——空树会被断言读成"页面上没这行字"，那是判错设备一样坏。
 
-        签名按各家 uiautomator2 分支的进程命令行列出来：本机实测是
-        `app_process / com.wetest.uia2.Main`，里面没有 "u2.jar" 字样，所以只匹配 jar
-        那条永远杀不到（pkill 返回 0 也可能只是杀到了它自己所在的 shell，不能当证据）。
+        上游那句在拿不到时返回 None 而不是抛，所以"没抓到"和"抓到了空屏"得在这里分开。
         """
-        for pattern in UI_AUTOMATION_SERVER_PATTERNS:
-            try:
-                self._run(["shell", "pkill", "-f", pattern])
-            except DeviceError:  # noqa: PERF203 - 没有该进程时非 0 属正常
-                pass
-        time.sleep(UI_AUTOMATION_RELEASE_WAIT)
+        tree = self._call("抓屏", self.device.capture_observation_tree)
+        payload = str(getattr(tree, "payload", "") or "")
+        if "<node" not in payload:
+            raise DeviceError("设备句柄没有返回 XML（界面还在动画中、该 App 禁止抓取，或 UiAutomation 不可用）")
+        return payload
 
-    def _nodes(self, xml_text: str) -> tuple[list[Node], list[str]]:
-        """只取目标 App 自己的窗口：别的包的文字不能进屏面，否则断言会拿系统通知当证据。
+    def _nodes(self, xml_text: str) -> list[Node]:
+        """只取目标 App 自己的节点：别的包的文字不能进屏面，否则断言会拿系统通知当证据。
 
-        被滤掉的窗口里，占屏够大的那些记进 foreign_packages——"这一屏没找到"和
-        "这一屏被系统弹窗盖住了"是两回事，后者得让报告和模型看见。
+        这一屏到底归谁不靠这里算——`frame.activity` 从设备的 `app_current()` 问得到，
+        离开了被测 App 由 `check.off_target` 判"不确定"，而不是把别的包的页面读成"这行字不在"。
         """
-        width, height = self.screen_size()
-        screen = max(1, width * height)
-        nodes: list[Node] = []
-        foreign: list[str] = []
-        for window in parse_windows(xml_text):
-            if self.package and window.package and window.package != self.package:
-                if window.area / screen >= OVERLAY_RATIO:
-                    foreign.append(window.package)
-                continue
-            nodes.extend(window.nodes)
-        return nodes, sorted(set(foreign))
+        nodes = parse_uiautomator(xml_text)
+        if self.package:
+            nodes = [node for node in nodes if not node.package or node.package == self.package]
+        return nodes
 
     def frame(self) -> Frame:
-        xml_text = self._dump_xml()
-        nodes, foreign = self._nodes(xml_text)
+        nodes = self._nodes(self._hierarchy())
         return Frame(
             label=f"screen-{int(time.time()*1000)%100000}",
             activity=self.current_activity(),
             nodes=nodes,
-            screenshot=self.screenshot(xml_len=len(xml_text)),
-            foreign_packages=foreign,
+            screenshot=self.screenshot(),
         )
 
-    def screenshot(self, *, xml_len: int = 0) -> str:
+    def screenshot(self) -> str:
         self._shot_index += 1
         name = f"shot-{self._shot_index:03d}.png"
-        path = self.artifact_dir / name
-        data = self._run(["exec-out", "screencap", "-p"], binary=True)
-        assert isinstance(data, bytes)
-        if not data.startswith(b"\x89PNG"):
-            raise DeviceError("screencap 返回的不是 PNG")
-        path.write_bytes(data)
+        image = self._call("截图", self.device.screenshot_bgr)
+        if not cv2.imwrite(str(self.artifact_dir / name), image):
+            raise DeviceError(f"截图写不到 {name}")
         return name
 
     def tap(self, x: int, y: int) -> None:
-        self._run(["shell", "input", "tap", str(int(x)), str(int(y))])
+        self._call("点按", self.device.click, int(x), int(y))
 
     def type_text(self, text: str) -> None:
-        safe = TEXT_SAFE.sub("", text or "")
-        if safe != text:
-            raise DeviceError(f"输入内容含 adb 无法安全表达的字符，已拒绝：{text[:40]!r}")
-        self._run(["shell", "input", "text", safe.replace(" ", "%s") or ""])
+        """打字交给句柄：中文要先换成自动化输入法再换回来，那套它已经实现了，ASCII 才回落 adb shell。"""
+        self._call("打字", self.device.input_text, text)
 
     def back(self) -> None:
-        self._run(["shell", "input", "keyevent", "4"])
+        self._call("返回", self.device.press, "back")
 
     def scroll(self, direction: str) -> None:
-        width, height = self.screen_size()
-        cx, cy = width // 2, height // 2
-        dy = -height // 3 if direction == "down" else height // 3
-        self._run(["shell", "input", "swipe", str(cx), str(cy), str(cx), str(max(1, cy + dy)), "400"])
+        width, height = self._call("读屏幅", self.device.window_size)
+        cx, cy = int(width) // 2, int(height) // 2
+        dy = -int(height) // 3 if direction == "down" else int(height) // 3
+        self._call("滚动", self.device.scroll, (cx, cy), (cx, max(1, cy + dy)), 0.4)
 
     def launch(self, package: str) -> None:
-        self._run(["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
-
-    def launch_entry(self, entry: str) -> None:
-        flag = "-n" if "/" in entry else "-a"
-        self._run(["shell", "am", "start", flag, entry])
+        self._call("启动", self.device.app_start, package)
 
     def reset(self) -> None:
-        self._run(["shell", "am", "force-stop", self.package])
+        self._call("停掉被测 App", self.device.app_stop, self.package)

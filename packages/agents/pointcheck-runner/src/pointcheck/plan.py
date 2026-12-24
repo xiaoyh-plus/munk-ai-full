@@ -137,9 +137,9 @@ def plan_prompt(request_title: str, request_expected: str, frame: Frame, *,
         # 操作步骤只是走法提示，不是判定依据：判定永远只认表里的预期结果原文
         lines.append(f"表里写的操作步骤（作者给的走法，照它走，但它不能当判定）：{procedure}")
     lines.append(f"表里写的预期结果（只用来判断你到对了页面，不要复述它当断言）：{request_expected or '（空）'}")
-    if entry:
-        lines.append(f"入口意图：工具已用 {entry} 直接打开当前这一屏，本项目标页通常就是它，steps 给空数组即可；"
-                     "只有确认目标在别的页面时才继续导航。")
+    if entry and entry != target_package:
+        lines.append(f"起点 App：{entry}（工具冷启动的是它，不是目标应用）——"
+                     "本项要从这个 App 跳到目标应用的那一屏，按表里的操作步骤给走法。")
     if carry_from:
         lines.append(f"接续说明：上一项点检（{carry_from}）结束时就在这一屏，没有复位过；"
                      "如果本项的目标页就是当前这一屏，steps 直接给空数组。")

@@ -23,7 +23,7 @@ venv/
 # Node / Frontend
 node_modules/
 .pnpm-store/
-# 链路只认 pnpm + pnpm-lock.yaml（P28）；npm 在哪个目录跑都会留下这份锁，而没人读它
+# 链路只认 pnpm + pnpm-lock.yaml；npm 在哪个目录跑都会留下这份锁，而没人读它
 package-lock.json
 
 # Build / Temp

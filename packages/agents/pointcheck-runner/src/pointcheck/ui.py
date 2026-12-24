@@ -69,14 +69,13 @@ class Node:
 class Frame:
     """一屏观测。visible_texts 是给模型看的压缩视图。
 
-    foreign_packages：被过滤掉的"非目标 App 窗口"属于谁的包。系统弹窗挡住去路时，
-    报错要能说清"这一屏没找到"和"这一屏被别的东西盖住了"的区别。
+    activity 是 `dumpsys mCurrentFocus` 原样带回来的 `包名/Activity`——"这一屏归谁"由设备说，
+    不从节点几何反推。
     """
     label: str
     activity: str = ""
     nodes: list[Node] = field(default_factory=list)
     screenshot: str = ""
-    foreign_packages: list[str] = field(default_factory=list)
 
     def visible_texts(self) -> list[str]:
         out: list[str] = []
@@ -116,29 +115,9 @@ def parse_uiautomator(xml_text: str) -> list[Node]:
     return [node_from(element) for element in root.iter("node")]
 
 
-@dataclass(frozen=True)
-class Window:
-    """dump 里的一个窗口。分栏 App 的每一栏、状态栏、系统弹窗各自是一个窗口。"""
-    package: str
-    bounds: tuple[int, int, int, int]
-    nodes: tuple[Node, ...] = ()
-
-    @property
-    def area(self) -> int:
-        return max(0, self.bounds[2] - self.bounds[0]) * max(0, self.bounds[3] - self.bounds[1])
-
-
-def parse_windows(xml_text: str) -> list[Window]:
-    """按窗口分组。单窗口 dump（根节点是 hierarchy）就是一个窗口，形状统一。"""
-    root = ET.fromstring(xml_text)
-    windows = [root] if root.tag == "hierarchy" else list(root.iter("window"))
-    groups: list[Window] = []
-    for window in windows:
-        nodes = tuple(node_from(element) for element in window.iter("node"))
-        packages = {node.package for node in nodes if node.package}
-        groups.append(Window(packages.pop() if len(packages) == 1 else "",
-                             parse_bounds(window.get("bounds")), nodes))
-    return groups
+def foreground_package(activity: str) -> str:
+    """`包名/Activity` 里那段包名；读不出来给空串（调用方据此选择"不判"而不是"判否"）。"""
+    return activity.split("/", 1)[0].strip() if activity else ""
 
 
 @dataclass

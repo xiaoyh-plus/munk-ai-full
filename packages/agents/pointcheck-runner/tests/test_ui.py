@@ -1,7 +1,7 @@
 """语义定位与 uiautomator 树解析：一屏上"有几个同名控件"由这里定。"""
 from __future__ import annotations
 
-from pointcheck.ui import Frame, Node, ground, parse_uiautomator, parse_windows, pick
+from pointcheck.ui import Frame, Node, foreground_package, ground, parse_uiautomator, pick
 
 
 def node(text="", *, desc="", rid="", clickable=True, enabled=True, checked=False, checkable=False,
@@ -75,18 +75,13 @@ def test_real_uiautomator_xml_parses():
     assert nodes[0].center() == (900, 2100)
 
 
-def test_dump_groups_nodes_by_window():
-    xml = ('<displays><display><window bounds="[0,0][500,1000]"><hierarchy>'
-           '<node text="栏" package="com.a" bounds="[0,0][10,10]"/>'
-           '</hierarchy></window><window bounds="[500,0][1000,1000]"><hierarchy>'
-           '<node text="内容" package="com.b" bounds="[500,0][520,20]"/>'
-           '</hierarchy></window></display></displays>')
-    groups = parse_windows(xml)
-    assert [g.package for g in groups] == ["com.a", "com.b"]
-    assert [[n.text for n in g.nodes] for g in groups] == [["栏"], ["内容"]]
+def test_foreground_package_is_the_segment_before_the_slash():
+    """`dumpsys mCurrentFocus` 给的是 `包名/Activity`，取包名要按那一段比，不能按前缀。
 
+    前缀比会漏掉 com.a 与 com.a.intelligence 这种邻居包——搜索页正是这种。
+    """
+    assert foreground_package("com.a/.Settings") == "com.a"
+    assert foreground_package("com.a/com.a.detail.Page") == "com.a"
+    assert foreground_package("com.a.intelligence/.Search") == "com.a.intelligence"
+    assert foreground_package("") == ""
 
-def test_single_window_dump_is_one_window():
-    groups = parse_windows('<hierarchy><node text="x" package="com.a"/></hierarchy>')
-    assert len(groups) == 1
-    assert groups[0].nodes[0].text == "x"

@@ -11,7 +11,7 @@
 `pointcheck_local_report.json`（落 run 目录根）只用来对比两次跑的分歧。
 
 三份文档的分工，别在两个地方写同一件事：本文 = **怎么跑**；[`ENVIRONMENT.md`](ENVIRONMENT.md) = **一台机器要装什么、什么不在仓里**；
-仓库根 [`LOCAL_PATCHES.md`](../../LOCAL_PATCHES.md) = **上游补丁（含 file:line 判据）与已知缺陷 U1–U10**。
+仓库根 [`LOCAL_PATCHES.md`](../../LOCAL_PATCHES.md) = **上游补丁（含 file:line 判据）与已知缺陷 U1**。
 
 ## 交接五条（换电脑 / 新会话接手，先读这段）
 1. **读的三份，按顺序**：本文（三条路和全部命令）→ `ENVIRONMENT.md` → `LOCAL_PATCHES.md`。
@@ -23,11 +23,10 @@
    落点是 WLAN 屏的行不走公网通道；判定严格按表里原文，对不上先改那一行而不是改代码；
    **不许为了省 token 做降级或多余操作**；任何上游改动登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
    能用单测验掉的事不花钱发模型请求，**付费那发由使用者自己点**。
-4. **还悬着的**：整表报告缺的那几样要不要补（U10：每行 `budget`、`is_core_case`、plan 级 `acceptance_criteria`——后两个走 importer 传不进去）；
-   表里"入口"列已废弃，`munk_runtime.py:320` 那条 `backend.launch_entry(...)` 要不要留；
+4. **还悬着的**：整表报告还要不要补东西（每行 `budget`、`is_core_case` 传得进去；plan 级"验收标准"那一维已定不做，判据与重开条件见台账撤销表）；
    `src/pointcheck/config.example.json` 引用了一个内网文档 id，公网仓要不要脱敏；
    根 `README.md` 顶部指向本段，是长期留还是交付前撤掉；
-   **要不要给规划器摘掉 `type` 能力**（009）——12-17 定的是"先不修，等 uiautomator2 输入通道"，声明与设备能力的错配还在那儿。
+   **打字类行仍缺真机那一发**：通道已经换成设备句柄（P16，模拟器上中文写入实测通过），009 走完整 runner 循环还没跑过——那是付费的一发。
 
 ## 怎么跑
 
@@ -47,7 +46,7 @@ munk serve --port 16888              # 官方入口，我们的东西靠 entry p
 它是**前台进程**：终端关掉它就没了，表现是页面打不开 / 连接被拒。重跑一次即可，数据都在 profile 树里。
 日志除了往终端写，还落 `<profile>/logs/serve.log`；重定向到文件时启动那几行是块缓冲的，判活请用 `/v1/devices` 返 200。
 
-挂上去的五件事各有各的位置（细节与判据在 `LOCAL_PATCHES.md` 的 P9–P11、P14/P16）：
+挂上去的五件事各有各的位置（细节与判据在 `LOCAL_PATCHES.md` 的 P8–P10、P13/P15）：
 
 | 事 | 在哪 |
 |---|---|
@@ -68,10 +67,10 @@ python packages/agents/pointcheck-runner/scripts/import_table_to_plan.py \
 ```
 
 打印里的 plan id 形如 `plan_20261206190221_5a683478`。表、plan、run 产物都落在 Munk 的 profile 根下，不在仓库里；
-仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。`--create-app` 只有命令行有（`POST /v1/apps` 撞 U5 的 embedding 422）。
+仓库 `.munk/pointcheck/` 只有我们这边的日志和截图。`--create-app` 只是命令行那条等价物：页面「新建 App」在 embed 模型取件到位后是通的（12-24 现测 `POST /v1/apps` 200、`DELETE /v1/apps/{id}` 200），但 `app_knowledge_content` 那个字段要的是 `AppKnowledgeImportDocument` 的 JSON 形状（`{schema_version, app_id, cards}`），塞自由文本会 422 `app_validation_failed`——页面只在知识框被改过才发它，所以正常建 App 碰不到。
 
-**App 建好之后不必再开终端**：页面 `测试` → 「创建测试计划」→「导入」，直接选 `.xlsx` 或 `.csv`（P8）。
-同一弹窗切「一句话生成」，写两三行描述让模型现写一张表（P8 追加，**这一发花额度**）——它只生成表，落库照走同一个
+**App 建好之后不必再开终端**：页面 `测试` → 「创建测试计划」→「导入」，直接选 `.xlsx` 或 `.csv`（P7）。
+同一弹窗切「一句话生成」，写两三行描述让模型现写一张表（P7 追加，**这一发花额度**）——它只生成表，落库照走同一个
 `PlanImportService.import_plan`，所以警告、编号、入口合法性、断类型判据和文件导入完全一致，没有第二条真相。
 解析器不会静默：缺列、入口不合法、断言类型不认识、编号重复、尾部说明行都会出 `warnings`，弹窗念完才让跳转；
 表头在前 10 行认不出来直接 422 `table_header_not_found`，编码不是 UTF-8/GBK 直接 422。xlsx 是零依赖自研读取（zip + ElementTree，不装 openpyxl），
@@ -88,11 +87,11 @@ curl -sS -X POST http://127.0.0.1:16888/v1/run/plan -H 'Content-Type: applicatio
 ```
 
 A5 不是"把 N 次 run_case 拼起来"：服务端顺序给每行建一个 `run_case` **子操作**在同一进程里执行，父进度带 `total_cases / completed_cases / current_case_id`。
-**代价按行数乘**：真整表实测每行 3,913–6,042 token、约 45 s，5 行合计 22,191 token / 12 次请求 / 3 分 42 秒。
+**代价按行数乘**（数是 12-18 那次真整表跑的：每行 3,913–6,042 token、约 45 s，5 行合计 22,191 token / 12 次请求 / 3 分 42 秒；抓取通道已换成设备句柄（P16），**这两个数都要重测才代表现在的价**）。
 请求体另有 `fail_fast`（默认 `false`）；想中途止损只能取消父操作，而取消只在行与行之间被检查——当前那行会跑完并烧掉它的 token。
 `plan_execution.json` 顶层带聚合 `token_usage`（`report.json` 不带）。
 
-**跑完在页面上看两行数，别只看一行**（P12）：第一行 `判定结论` = 总结论 + 通过/失败/待确认/未判定四个桶；第二行 `执行进度` = 总数/已完成/执行失败，数的是流程走到哪。
+**跑完在页面上看两行数，别只看一行**（P11）：第一行 `判定结论` = 总结论 + 通过/失败/待确认/未判定四个桶；第二行 `执行进度` = 总数/已完成/执行失败，数的是流程走到哪。
 **两者不等价**：一行"跑完了但判官说不符期望"只让 `已完成 +1`，`执行失败` 仍是 0。有判官结论的地方**只挂一颗胶囊**（`判定 · 失败`），不再并排挂"已成功"。
 
 判活与自检（一个 token 都不发）：`GET /v1/devices` 返 200；`GET /v1/pointcheck/readiness?fmt=text` 返 JSON——返 HTML 就是路由没挂上，被 UI catch-all 吞了。
@@ -114,14 +113,14 @@ uv run --project . --extra test python -m pytest packages/agents/pointcheck-runn
 uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py
 ```
 
-跑的是上游那套 pytest 入口：根 `pyproject.toml` 的 `pythonpath` / `testpaths` 里都有本包（P15），不用 `PYTHONPATH=`、也不单开 runner；不带路径跑 `python -m pytest` 时本包跟着全仓一起收。**框架只有 pytest 一个。**
-108 条按被测模块分成 12 个文件，验的是**机制**——读表、规划校验、语义定位、断言提取、结论折叠、按页分组、产物形状、页面两条路由、配置自检——不代表模型质量，也不碰设备。
+跑的是上游那套 pytest 入口：根 `pyproject.toml` 的 `pythonpath` / `testpaths` 里都有本包（P14），不用 `PYTHONPATH=`、也不单开 runner；不带路径跑 `python -m pytest` 时本包跟着全仓一起收。**框架只有 pytest 一个。**
+118 条按被测模块分成 12 个文件，验的是**机制**——读表、规划校验、语义定位、断言提取、结论折叠、按页分组、设备层逐字交给句柄的形状、产物形状、页面两条路由、配置自检——不代表模型质量，也不碰设备。
 执行链只有真设备一条路：要看链路走通就按 A 跑一行。
-**检查项是随补丁长出来的，别拿文档里的数当基线**——跑一次，脚本 `print` 的就是判据（最近一轮：verifier 全 PASS / 0 failure，单测 108 passed）。
+**检查项是随补丁长出来的，别拿文档里的数当基线**——跑一次，脚本 `print` 的就是判据（最近一轮：verifier 全 PASS / 0 failure，单测 118 passed）。
 
 ### 读结果时的边界
 
-1. **整表是主用法**，代价按行数乘；第一次跑整表先用**能跑通的子集**（007/008/009 那几行只会稳定飘红并把预算烧在已知阻塞上）。
+1. **整表是主用法**，代价按行数乘；第一次跑整表先用**能跑通的子集**——换设备 / 换 ROM 后每行的落点要各验一次，打字类行（009）在 runner 循环里还没跑过，那一发是付费的。
 2. **结论以它的 judge 为准**，但不是"我们的判定只是旁路"（顶部那段）；`pointcheck_local_report.json` 才只是对比用。
 3. **对不上先改那一行，不是改代码**：表写得含糊就判得含糊，报告把匹配到的文字摊出来给你看依据。
 
@@ -134,12 +133,11 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 | `xlsx.py` | 零依赖读 `.xlsx`（zip + ElementTree）；`table.py` 按 zip 头调它，看到 DTD 直接拒 |
 | `plan.py` | 规划 prompt、解析模型 JSON、结构/能力/安全校验、带屏修正 prompt |
 | `provider.py` | OpenAI 兼容通道（鉴权头可配）、脱敏诊断、脚本回放通道（`MUNK_POINTCHECK_PROVIDER=script`） |
-| `backend.py` | 设备层：`AdbBackend`（真机，含 UiAutomation 占用自愈） |
-| `ui.py` | uiautomator 树解析、语义定位、候选计数 |
+| `backend.py` | 设备层：九种设备动作全走 Munk 那颗 `AndroidDevice` 句柄（抓屏 / 打字 / 点按 / 返回 / 滚动 / 屏幅 / 前台 / 起停 App / 截图），包内不起子进程；抓不到 XML 就报错 |
+| `ui.py` | 控件树解析、语义定位、候选计数、从 `包名/Activity` 取前台包 |
 | `runner.py` | 执行循环：规划 → 走位 → 中途修正 → 本地判定；按目标页分组接屏也在这里 |
 | `check.py` | 断言只从表里那行原文提取；本地判不了才叫模型看图 |
-| `munk_backend.py` | 从 Munk 的设备句柄只取 serial，动作与抓取都走我们的 adb（原因见 U4） |
-| `munk_runtime.py` | Munk runner 插槽的实现：case → `Request`、执行、写 judge 读得到的四类产物 |
+| `munk_runtime.py` | Munk runner 插槽的实现：case → `Request`、把 `context.device` 那颗句柄交给 backend、写 judge 读得到的四类产物 |
 | `table_plan.py` | 一行点检表 → Munk 的 case（`source_metadata` 带 entry / assert_type / fingerprint） |
 | `nl_table.py` | 一两句话 → 表的数据行：只判形状，语义仍交给 `table.parse_rows` |
 | `table_import_api.py` | 页面上那两条路由：选表导入、一句话生成——共用同一个 import service，无第二套落库 |
@@ -151,9 +149,15 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 2. 一屏上匹配到多个同名控件就不点，报出来。宁可黄，不能绿错。
 3. 断言的预期值必须能在表里那行原文找到字面依据；找不到就标"需人工看"或"模型判"，不许自己编。
 
-复位归属：挂在 Munk 上时**复位由 Munk 的 `start_state` 做**（unlock + app_reset），本包传 `reset_first=False`
-（`munk_runtime.py:322`），只在表里声明了入口时补一条 `am start -n` 直达目标页（`--activity-clear-task` 必带，否则栈顶复用会让"入口"这一列变成假的）。
-这条没有代码级回归钉着（要设备才有分支可走），依据是 `munk_runtime.py:317` 那段注释与 12-18 真机整表那发。
+复位归属：挂在 Munk 上时**复位与冷启动都由 Munk 的 `start_state` 做**（unlock + `app_stop` + `app_start`），本包传 `reset_first=False`
+（`munk_runtime.py:322`），只在表里的入口列指向**另一个 App** 时补一句 `app_start(那个包)` 起跳（`munk_runtime.py:319`）。
+入口列只认包名：写动作名（`android.settings.XXX`）或 `包/Activity` 会被挡掉并警告，因为直达子页那一步靠的是自己发 `am start`，
+包里不发它——要到哪一屏由「操作步骤」写清楚。12-24 用 0-token 探针在 emulator-5554 逐行验过的是**走位落点与屏面原话**（设置首页 → 网络和互联网 / 已连接的设备 / 显示和触控 / 提示音和振动 / 滚动到底的关于页），表里的期望值就抄的那一手；判定本身要跑 runner 才算。
+
+跨屏归属：屏面只收目标包的节点（`backend.py` 的 `_nodes`），所以跳到外部登录 / 分享 / 支付那一屏时，"这行字不在"不成立。
+`check.off_target` 问 `Frame.activity` 的包名段——那是 `dumpsys mCurrentFocus` 原样带回来的，**不从节点几何反推**——
+认出"这一屏归别的包"就留 `UNCERTAIN` 给人，不给红。真要判跨包界面得先放开过滤，那是另一件事。
+回归：`tests/test_check.py`（别的包 → 黄、屏面是我们自己的或前台读不出来 → 不套这条、`com.a` 不算 `com.a.intelligence`）。
 
 ## 不进版本库
 
@@ -163,9 +167,9 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 
 ## 已验证 / 仍是纸面
 
-**单测（12-23 实跑）**：`108 passed in 2.27s`，走的是上游 pytest 入口。不碰设备、不发请求，证明的是机制，不是模型质量。
+**单测（12-24 实跑）**：`118 passed in 1.61s`，走的是上游 pytest 入口。不碰设备、不发请求，证明的是机制，不是模型质量。
 
 **未验**：`order_for_reuse` 的分组逻辑有单测（`tests/test_runner.py`），**接屏在真机上未验，而且整表跑法里不生效**（每条子操作各自起设备会话，12-18 那发确实每行都从复位开始）；
-换 App / 换 ROM 后文字定位是否够用；可逆写行的还原语义（分类定过，代码没有）；需要打字的行（009，等 uiautomator2 输入通道）；
+换 App / 换 ROM 后文字定位是否够用；可逆写行的还原语义（分类定过，代码没有）；需要打字的行（009，通道已换成设备句柄，缺真机那一发）；
 `tool_budget: 2` 下复杂行能否靠补读屏翻案；**页面「一句话生成」的真模型那一发**（路由与弹窗已在脚本通道点通，真通道下的表质量与用量未验——要花额度，由你点）；
 **Windows 那一侧的整条链**（本机没有 Windows，只做过静态核对）；**发布链路 `assemble_standalone_runtime.py`**（纸面验过，没真打过包）。
