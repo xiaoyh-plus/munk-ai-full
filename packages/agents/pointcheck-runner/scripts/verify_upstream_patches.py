@@ -69,54 +69,81 @@ def call_kwarg(node: ast.Call, name: str) -> ast.expr | None:
     return None
 
 
-def build_case(budget: dict[str, object] | None):
-    from munk.testing.models import CaseBudget, TestCase
+def check_runtime_params_reach_runtime() -> None:
+    """一行点检走几步，要能从"运行参数"一路走到我们这颗 runtime（P1）。
 
-    return TestCase(
-        case_id="001",
-        title="verify",
-        intent="verify",
-        runner_goal="verify",
-        budget=None if budget is None else CaseBudget(**budget),
-    )
+    上游只把配置合进 CLI 与跑整张表两条路的 runtime_overrides，页面跑单行那条不带；
+    而 `RunnerRuntimeContext` 原本压根没有运行参数，同仓的 local runtime 靠自己在包内
+    重算一份才吃得到。两处缺一处，设置页那一格就是死的。
+    """
+    from dataclasses import fields
+    from inspect import getsource
 
-
-def build_app_target():
     from munk.app import AndroidAppIdentity, AppTarget
-
-    return AppTarget(app_id="settings", platform="android", android=AndroidAppIdentity(package_name="com.android.settings"))
-
-
-def check_case_budget() -> None:
+    from munk.config.load import ResolvedConfig
+    from munk.config.schema import MunkConfig, RuntimeConfig
     from munk.execution.models import CaseExecutionRequest
-    from munk.running.models import RunnerRequest
-    from munk.services.running.runtime_host import build_run_start_params as host_build
-    from munk_runner_local.context import build_run_start_params as runner_build
+    from munk.running import runtime_override_keys
+    from munk.running.models import RunnerRuntimeContext
+    from munk.services.models import RunPaths
+    from munk.services.running.runtime_bridge import build_runner_runtime_context
+    from munk.services.running.runtime_host import build_run_start_params
+    from munk.testing.models import TestCase
 
-    app_target = build_app_target()
-    builders = {
-        "host": lambda **kw: host_build(
-            request=CaseExecutionRequest(app_id="settings", plan_id="smoke", app_target=app_target, **kw),
-            resolved_config=None,
-        ),
-        "runner": lambda **kw: runner_build(
-            request=RunnerRequest(
-                app_id="settings", plan_id="smoke", case_id="001", app_target=app_target, **kw
-            ),
-            resolved_config=None,
-        ),
-    }
-    cli_like = {"max_steps": 30, "max_seconds": 600.0}
-    scenarios = (
-        ("row budget caps the run", {"max_steps": 2, "max_seconds": 90.0}, (2, 90.0)),
-        ("no declared budget keeps config/CLI", None, (30, 600.0)),
-        ("partial budget keeps the other key", {"max_seconds": 45.0}, (30, 45.0)),
-    )
-    for label, case in builders.items():
-        for name, budget, expected in scenarios:
-            params = case(case=build_case(budget), runtime_overrides=dict(cli_like))
-            got = (params.runtime.max_steps, params.runtime.max_seconds)
-            check(f"{label} build_run_start_params: {name}", got == expected, f"got {got} want {expected}")
+    app_target = AppTarget(app_id="settings", platform="android",
+                           android=AndroidAppIdentity(package_name="com.android.settings"))
+    case = TestCase(case_id="001", title="verify", intent="verify", runner_goal="verify")
+
+    def resolve(config: MunkConfig, overrides: dict[str, object]):
+        return build_run_start_params(
+            request=CaseExecutionRequest(app_id="settings", plan_id="smoke", app_target=app_target,
+                                         case=case, runtime_overrides=dict(overrides)),
+            resolved_config=ResolvedConfig(path=REPO / "config.yaml", source="profile", config=config),
+        ).runtime
+
+    configured = resolve(MunkConfig(runtime=RuntimeConfig(max_steps=5, settle_timeout=2.5)), {})
+    check("P1 配置那一格真的进了运行参数（页面跑单行也吃到，不再只是代码默认）",
+          (configured.max_steps, configured.settle_timeout) == (5, 2.5),
+          f"got {(configured.max_steps, configured.settle_timeout)}")
+
+    from munk.runtime_defaults import DEFAULT_MAX_STEPS
+
+    check("P1 请求自带的 override 仍然压过配置",
+          resolve(MunkConfig(runtime=RuntimeConfig(max_steps=5)), {"max_steps": 1}).max_steps == 1,
+          "want 1")
+    check("P1 没写配置那格时逐字同从前：类默认不动",
+          resolve(MunkConfig(), {}).max_steps == DEFAULT_MAX_STEPS, f"got {DEFAULT_MAX_STEPS}")
+
+    paths = RunPaths(run_dir=REPO / "probe", log_path=REPO / "probe.log",
+                     raw_dir=REPO / "probe" / "raw", annotated_dir=REPO / "probe" / "annotated")
+    handed = build_runner_runtime_context(operation_id=None, attempt_index=0, paths=paths,
+                                          device=None, perception=None, runtime=configured)
+    check("P1 运行参数交出接缝：RunnerRuntimeContext 带得上 max_steps",
+          handed.runtime.get("max_steps") == 5 and set(handed.runtime) == set(runtime_override_keys()),
+          f"keys={len(handed.runtime)} max_steps={handed.runtime.get('max_steps')}")
+    check("P1 这个字段带默认值：不读它的 runtime 与既有构造点一样能建",
+          "runtime" in {field.name for field in fields(RunnerRuntimeContext)}
+          and RunnerRuntimeContext(operation_id=None, managed_paths=None, device=None,
+                                   perception=None).runtime == {},
+          "默认应当是空字典")
+
+    body = getsource(build_run_start_params)
+    seed_at = body.find("apply_runtime_overrides(params.runtime, config_overrides)")
+    override_at = body.find("apply_runtime_overrides(params.runtime, request.runtime_overrides)")
+    check("P1 顺序：配置打底排在请求 override 之前（反了配置就压过行里写的 budget）",
+          seed_at != -1 and override_at != -1 and seed_at < override_at,
+          f"seed_at={seed_at} override_at={override_at}")
+
+    ours = source("packages/agents/pointcheck-runner/src/pointcheck/munk_runtime.py")
+    check("P1 我们这颗读的是交出来的参数，不再自己编一个步数兜底",
+          'runtime_params.get("max_steps")' in ours and 'getattr(context, "runtime"' in ours
+          and "or 40)" not in ours, "读接缝 + 手写兜底要同时不在")
+
+    # 上游的 local runtime 仍然自己算一份（我们不跑它，也不替它补配置的洞）
+    check("P1 local 那份第二拷贝保持上游原样（我们只在宿主补一次底）",
+          "build_runtime_overrides_from_config" not in source(
+              "packages/agents/runner-agent-runtime-local/src/munk_runner_local/context.py"),
+          "它若自己也开始读配置，这行写死的取舍要重估")
 
 
 def check_judge_tool_budget() -> None:
@@ -190,12 +217,11 @@ def check_device_discovery_isolation() -> None:
 
 
 def check_runner_runtime_selection() -> None:
-    """P8：runner 由"包登记的 entry point + 配置里选的名字"决定，不再靠 launcher 换模块全局。
+    """P8：用哪个 runner runtime 写死在上游的调用点——这个分支只交付点检，不留配置开关。
 
-    起法回到上游：`munk.runner.runtimes` 里两个 runtime 并存时上游自己抛冲突错误，所以
-    `runner_runtime.runtime_name` 是必须的；我们不替它做默认值。
+    上游的解析函数本来就支持按名字取（`resolve_runner_runtime_factory(name)`），缺的只是调用侧不传，
+    我们传的是个常量。两颗 runtime 继续并存装着，所以不传名字时上游照旧抛冲突——那正是写死要绕开的形状。
     """
-    from munk.config import MunkConfig, resolve_runner_runtime_name
     from munk.running.errors import RunnerRuntimeConflictError, RunnerRuntimeUnavailableError
     from munk.running.runtime import (
         ENTRY_POINT_GROUP,
@@ -207,7 +233,7 @@ def check_runner_runtime_selection() -> None:
     factories = list_runner_runtime_factories()
     check("P8 entry point: our runner is discovered from installed package metadata",
           "pointcheck" in factories, f"group={ENTRY_POINT_GROUP} found={sorted(factories)}")
-    check("P8 entry point: the official runner stays registered so a run can be A/B-ed",
+    check("P8 both runtimes stay installed, which is exactly why the name is written in source",
           "local" in factories, f"found={sorted(factories)}")
 
     try:
@@ -215,43 +241,31 @@ def check_runner_runtime_selection() -> None:
         conflicted = False
     except RunnerRuntimeConflictError:
         conflicted = True
-    check("P8 with no name configured the upstream conflict error is what the user sees",
-          conflicted, "not raising means our config seam is the only thing keeping the choice honest")
+    check("P8 with no name upstream still refuses to guess (so a constant is required)",
+          conflicted, "不抛了说明上游自己加了默认，那时这行写死该撤")
 
-    check("P8 a name the config invented is reported by upstream, not silently defaulted",
+    check("P8 a name that is not installed is reported by upstream, not silently swapped",
           _raises(lambda: resolve_runner_runtime_factory("no-such-runtime"), RunnerRuntimeUnavailableError))
-    # 每次 list 都会 entry_point.load()() 重新造一个 factory，所以只能按 id 认，不能按对象身份认。
-    check("P8 resolve_runner_runtime_factory(name) returns that runtime's factory",
+    check("P8 resolve_runner_runtime_factory(pointcheck) returns our factory",
           resolve_runner_runtime_factory("pointcheck").runtime_id == factories["pointcheck"].runtime_id == "pointcheck")
 
-    check("P8 config: runner_runtime.runtime_name is read",
-          resolve_runner_runtime_name(MunkConfig.model_validate({"runner_runtime": {"runtime_name": "pointcheck"}})) == "pointcheck")
-    check("P8 config: a blank runtime_name means 'no preference', not 'local'",
-          resolve_runner_runtime_name(MunkConfig.model_validate({"runner_runtime": {"runtime_name": "   "}})) is None)
-    check("P8 config: no runner_runtime section keeps the upstream resolution rule",
-          resolve_runner_runtime_name(MunkConfig()) is None)
-
     sites = ast_call_sites("src/munk/services/running/service.py", "create_runner_runtime")
-    check("P8 seam: the running service forwards a runtime name on every call",
-          bool(sites) and all("runtime_name" in call_kwargs(node) for node in sites),
-          f"{len(sites)} call site(s)")
-    forwarded = [
-        getattr(call_kwarg(node, "runtime_name").func, "id", "")
-        for node in sites
-        if isinstance(call_kwarg(node, "runtime_name"), ast.Call)
-    ]
-    check("P8 seam: the name it forwards comes from the config resolver",
-          "resolve_runner_runtime_name" in forwarded, f"call values={forwarded}")
+    supplied = [call_kwarg(node, "runtime_name") for node in sites]
+    check("P8 seam: the running service names the runtime as a plain constant on every call",
+          bool(sites) and all(isinstance(node, ast.Constant) and node.value == "pointcheck" for node in supplied),
+          f"{len(sites)} call site(s), values={[getattr(node, 'value', type(node).__name__) for node in supplied]}")
+
+    # 写死了就不该再留配置那条腿：留着的话"这台机器到底听谁的"没人说得清
+    config_source = source("src/munk/config/schema.py") + source("src/munk/config/resolve.py")
+    check("P8 no config seam survives for the runner name",
+          "runner_runtime" not in config_source, "残留的键看起来能选执行器，实际没人读它")
+
     params = inspect.signature(create_runner_runtime).parameters
     check("P8 upstream API: create_runner_runtime still takes an optional runtime_name",
           "runtime_name" in params and params["runtime_name"].default is None, str(params))
 
-    context = _profile_config_context()
-    if context is None:
-        info("P8 this machine's config", "no readable config file — the runtime name must come from config")
-    else:
-        info("P8 this machine's config selects runner runtime",
-             resolve_runner_runtime_name(context.config) or "<unset>")
+    info("P8 runner selection is in source, not on this machine",
+         f"installed={sorted(factories)} selected='pointcheck'")
 
 
 def _profile_config_context():
@@ -633,13 +647,11 @@ def check_config_readiness_selfcheck() -> None:
 
     src = source("packages/agents/pointcheck-runner/src/pointcheck/readiness_api.py")
     check("self-check: 判据复用了运行期那几个 resolver，没有自己解析配置文件",
-          all(name in src for name in ("resolve_runner_runtime_name", "resolve_post_run_child_config",
-                                       "_resolve_judge_tool_budget"))
+          all(name in src for name in ("resolve_post_run_child_config", "_resolve_judge_tool_budget"))
           and "import yaml" not in src)
 
     probes = {"runtimes": ["local", "pointcheck"]}
     green = readiness_items(MunkConfig(
-        runner_runtime={"runtime_name": "pointcheck"},
         post_run={"knowledge_post_action": False, "optimize_case": False},
         agents={"judge": {"tool_budget": 0}},
     ), **probes)
@@ -649,11 +661,10 @@ def check_config_readiness_selfcheck() -> None:
     red = readiness_items(MunkConfig(), **probes)   # 一个字都不写 = 上游默认
     check("self-check: 上游默认那几项各自报红，而不是被平均成一个结论",
           [item.key for item in red if not item.ok] == [
-              "runner_runtime.runtime_name", "post_run.knowledge_post_action",
-              "post_run.optimize_case", "agents.judge.tool_budget"],
+              "post_run.knowledge_post_action", "post_run.optimize_case", "agents.judge.tool_budget"],
           [(i.key, i.value) for i in red])
 
-    # 只读不到配置这一种情况：与其列五条全红，不如说清"没解析到文件"
+    # 只读不到配置这一种情况：与其列四条全红，不如说清"没解析到文件"
     check("self-check: 读不到配置文件时只报一条原因",
           [i.key for i in readiness_items(None, **probes)] == ["config.yaml"])
 
@@ -802,7 +813,7 @@ def check_plan_verdict_buckets() -> None:
               f'v-if="{guard}"' in body and "runs.axes.verdict" in body, Path(src_path).name)
 
     api_src = source(VERDICT_API_SOURCE)
-    check("P11: 前端类型有这四个桶（沿用 P4：不为可选新字段重生成 openapi 快照）",
+    check("P11: 前端类型有这四个桶（沿用 P3：不为可选新字段重生成 openapi 快照）",
           all(name in api_src for name in VERDICT_AGGREGATE_FIELDS)
           and "GeneratedBatchRunAggregateData &" in api_src,
           [name for name in VERDICT_AGGREGATE_FIELDS if name not in api_src])
@@ -1279,7 +1290,7 @@ def check_no_launcher_left() -> None:
 
 def main() -> int:
     bootstrap_repo_paths()
-    check_case_budget()
+    check_runtime_params_reach_runtime()
     check_judge_tool_budget()
     check_plan_run_progress()
     check_device_discovery_isolation()

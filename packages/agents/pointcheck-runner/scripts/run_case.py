@@ -1,7 +1,8 @@
 """Run one pointcheck case through Munk's CLI and report verdict + token cost.
 
-Per-row budget comes from the table itself (LOCAL_PATCHES P1); the child's Chinese
-output needs UTF-8 on a GBK console.
+Cap precedence: the row's own `budget` > `--max-steps` (it reaches us through Munk's
+runtime params) > profile config > the runner default. `--max-seconds` has no consumer on
+our side. The child's Chinese output needs UTF-8 on a GBK console.
 
     python packages/agents/pointcheck-runner/scripts/run_case.py --app-id android-settings --plan-id smoke --case-id 001
 """
@@ -95,14 +96,13 @@ def main() -> int:
     args = parser.parse_args()
 
     table_budget = read_case_budget(args.assets_root, args.app_id, args.plan_id, args.case_id)
+    # 行里写了 budget 就以它为准：pointcheck runtime 先读 case.budget，读不到才看宿主交出来的 runtime 参数。
     if table_budget:
-        # P1 makes the row's own budget authoritative, so the flags below only serve
-        # rows that declare nothing.
-        if args.max_steps is not None or args.max_seconds is not None:
-            print("note: --max-steps/--max-seconds ignored, this row declares budget in the table")
         args.max_steps = args.max_seconds = None
         budget_source = f"table {table_budget}"
     else:
+        # 没写的行，这两个 flag 走 request.runtime_overrides 进 runtime 参数（P1），
+        # 但只有 max_steps 有消费者，秒数落不回任何东西。
         budget_source = f"flags max_steps={args.max_steps} max_seconds={args.max_seconds} (else config)"
 
     env = {**os.environ, "PYTHONPATH": repo_pythonpath(), "PYTHONIOENCODING": "utf-8"}

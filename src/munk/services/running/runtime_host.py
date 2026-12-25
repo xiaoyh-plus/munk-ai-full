@@ -5,12 +5,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from munk.agent_runtime import AgentRuntimeEventEmitter, CancelController
-from munk.config import ResolvedConfig
+from munk.config import ResolvedConfig, resolve_runtime_config
 from munk.device import resolve_device_runtime_factory
 from munk.execution.models import CaseExecutionRequest
 from munk.network.proxy import resolve_proxy_config
 from munk.paths import export_adb_env
-from munk.running import RunnerRequest, RunnerRuntimeContext, apply_case_budget, apply_runtime_overrides
+from munk.running import RunnerRequest, RunnerRuntimeContext, apply_runtime_overrides
+from munk.runtime import build_runtime_overrides_from_config
 from munk.services.errors import SetupExecutionError, StartStateError
 from munk.services.events import RunEventSink
 from munk.services.ios import IOSDeviceBridgeDiagnosticsContext
@@ -187,6 +188,7 @@ def build_runner_host_bundle(
             paths=paths,
             device=device,
             perception=perception,
+            runtime=params.runtime,
             progress=progress_sink,
         ),
         host_paths=host_paths,
@@ -256,8 +258,11 @@ def build_run_start_params(
         app_target=request.app_target,
         device_ref=request.device_ref,
     )
-    params = replace(params, runtime=apply_runtime_overrides(params.runtime, request.runtime_overrides))
-    return replace(params, runtime=apply_case_budget(params.runtime, request.case))
+    # 只有 CLI 和跑整张表会把配置合进 request.runtime_overrides，页面跑单行不带它：
+    # 先按配置打底，请求自带的 override 仍然压在它上面。
+    config_overrides = build_runtime_overrides_from_config(resolve_runtime_config(resolved_config.config))
+    params = replace(params, runtime=apply_runtime_overrides(params.runtime, config_overrides))
+    return replace(params, runtime=apply_runtime_overrides(params.runtime, request.runtime_overrides))
 
 
 def _truncate_context_prepare_error_message(message: str) -> str:

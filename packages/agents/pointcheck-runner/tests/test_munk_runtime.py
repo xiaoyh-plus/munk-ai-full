@@ -72,3 +72,47 @@ def test_rerun_does_not_append_previous_attempt(paths):
     first = paths.decision_trace_path.read_text(encoding="utf-8")
     write(paths)
     assert paths.decision_trace_path.read_text(encoding="utf-8") == first
+
+
+def _probe_request(max_steps):
+    case = SimpleNamespace(
+        case_id="001", title="显示页能看到亮度", expected=["页面显示亮度"], procedure=["进入显示"],
+        preconditions=[], source_metadata={}, start_state=None, ai_guidance=None,
+        budget=None if max_steps is None else SimpleNamespace(max_steps=max_steps, max_seconds=None),
+    )
+    app_target = SimpleNamespace(platform="android", entry_identity="com.a",
+                                 android=SimpleNamespace(package_name="com.a"))
+    return SimpleNamespace(app_target=app_target, case=case)
+
+
+def _probe_context(tmp_path, runtime):
+    return SimpleNamespace(device=object(),
+                           managed_paths=SimpleNamespace(raw_dir=tmp_path / "raw"),
+                           runtime=runtime)
+
+
+def test_step_cap_reads_the_params_the_host_hands_over(monkeypatch, tmp_path):
+    """配置的 max_steps 只有交进接缝才够得着：行 budget > 交出来的参数 > Options 默认（台账 P1）。"""
+    from pointcheck import runner as runner_module
+    from pointcheck.munk_runtime import PointcheckRunnerRuntime
+
+    seen: list = []
+
+    def fake_run_rows(requests, backend, provider, *, opts):
+        seen.append(opts)
+        raise munk_runtime.CancelledDuringRun("探针只到组装参数为止")
+
+    monkeypatch.setattr(runner_module, "run_rows", fake_run_rows)
+    monkeypatch.setenv("MUNK_POINTCHECK_PROVIDER", "script")
+    runtime = PointcheckRunnerRuntime(SimpleNamespace(config=None))
+    handed = {"max_steps": 7, "settle_timeout": 2.5, "interval": 0.3}
+
+    runtime.run(_probe_request(2), context=_probe_context(tmp_path, handed))
+    runtime.run(_probe_request(None), context=_probe_context(tmp_path, handed))
+    runtime.run(_probe_request(None), context=_probe_context(tmp_path, {}))
+
+    assert [opts.step_limit for opts in seen] == [2, 7, runner_module.Options.step_limit]
+    assert (seen[1].settle_timeout, seen[1].settle_interval) == (2.5, 0.3)
+    assert (seen[2].settle_timeout, seen[2].settle_interval) == (
+        runner_module.Options.settle_timeout, runner_module.Options.settle_interval)
+

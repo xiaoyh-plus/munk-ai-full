@@ -43,8 +43,6 @@ profile 根：Windows `%LOCALAPPDATA%\MunkAI\`、macOS `~/Library/Application Su
 
 ```yaml
 local:
-  runner_runtime:
-    runtime_name: pointcheck          # 少了这条，每行都撞 runtime 冲突（P8）
   agents:
     judge:
       tool_budget: 0                  # P2，为省额度设的，正式用要回上游的 2
@@ -57,23 +55,23 @@ local:
 
 **别靠眼看核对**：起服务后开一次 `curl "http://127.0.0.1:16888/v1/pointcheck/readiness?fmt=text"`。
 判据长在 `src/pointcheck/readiness_api.py`，逐项调用上游运行期用的同一批 resolver，所以"自检绿"和"跑起来真生效"是同一件事；
-再写一个只读客户端去 grep 这份文本，等于把同一套判据抄成第二份。它报五项：前四项（`runner_runtime.runtime_name`、
+再写一个只读客户端去 grep 这份文本，等于把同一套判据抄成第二份。它报四项：前三项（
 两条 `post_run.*`、`agents.judge.tool_budget`）**每次运行现读，改完不用重启**；最后一项看这个进程扫不扫得到 `pointcheck` 的 runner entry point
-（editable 装没做成，红在这里）。服务没起时这条问不到——它问的是进程，不是文件。
+（editable 装没做成，红在这里；用哪颗执行器写死在上游调用点，不在这张表里，见台账 P8）。服务没起时这条问不到——它问的是进程，不是文件。
 认输出先认抬头那行 `# 点检配置自检…`：路由没挂上时 `/v1/...` 会被 UI 的 catch-all 兜成 200 HTML，只数 `[FAIL]` 会把"没挂上"读成"全部生效"。
 
 ## 换机器时的已知约束
 
 - **源码获取**：国内直连 `git clone` 会中断，用 `https://ghfast.top/` 前缀。
 - **换基线时核对哪些补丁**：`git diff v0.34.1 -- <路径>` 逐条量，判据都在 `LOCAL_PATCHES.md`。优先看 P15（起桥用链路自己下的那颗 node/pnpm——上游若自己改成这个做法就撤掉我们的 dev 分支）、
-  P3/P4/P5（接口、页面、进度上报的三处根治）、P8/P9/P2（三个配置键）。**台账里那三条从未落地的登记不在 diff 里**，它们是"未改的上游事实"，不需要在新基线上"重新打"。
+  P3、P5（设备页不再整片空白、整表入口的进度上报）、P9/P2（两个配置键）。用哪颗 runner 不在新机器要填的清单里——它写死在源码（P8）。台账里"未改的上游事实""运行期依赖""设备侧的观测与注入通道"三节不进 diff——它们只登记事实，不需要在新基线上"重新打"。
 - **许可证**：`License.txt` 为 Apache-2.0；`pyproject.toml` 里的 AGPLv3 classifier 是上游元数据笔误，不构成许可障碍。
 - **控制台编码**：Windows 默认 GBK，脚本内已强制 UTF-8；手工跑 CLI 出现编码报错时设 `PYTHONIOENCODING=utf-8`。
 - **执行设备**：这台 macOS 上唯一端到端跑通过的执行面是本机 **Android 16 模拟器**（`emulator-5554`，`persist.sys.locale=zh-Hans-CN`）；
   PAX A960 的观测/注入通道是 EMM 侧可动的策略，M9200 直接拒注入。换机器后先做三件零 token 的事：`adb devices`、
   `adb exec-out screencap -p > /tmp/x.png`、`uv run --project . python packages/agents/pointcheck-runner/scripts/check_reset.py --package <被测包名> --serial <那台>`（起真句柄、抓每一屏、打印落在哪个 activity）。
 - **中文打字走上游设备句柄的自动化输入法**（P16）：`adb shell input text` 在 AOSP-16 上打不进中文（rc=255，`InputShellCommand.sendText:393` NPE），
-  现在 `type_text` 不调那条命令；模拟器实测中文写入成功、打完 IME 还原。**未验**：真机上走完整 runner 的打字行。细节在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
+  交付链的打字一律经设备句柄的自动化输入法，不经过那条 shell 命令；模拟器实测中文写入成功、打完 IME 还原。**未验**：真机上走完整 runner 的打字行。细节在 `LOCAL_PATCHES.md` 的"设备侧的观测与注入通道"。
 - **模拟器要切成简体中文**：默认 en-US 时屏面是 `Wi‑Fi`（中间 U+2011）、`Media volume`，表里的中文断言一条都不命中。
 - **公司 LLM 网关**：若要求自定义签名头，先试配置里的 `extra_headers`；仅当签名值是静态串时可用，HMAC/时间戳类签名需要上游支持。
 - 本包脚本认仓库根靠 `scripts/_bootstrap.py`：从脚本位置往上找同时有 `src/munk` 与 `packages` 的目录，找不到就抛。
@@ -86,7 +84,7 @@ local:
 | `apps/web-ui` 的 `node_modules` 与 `dist`（gitignore） | bootstrap 装并建（根 `pnpm install --frozen-lockfile` → 契约翻成 TS 类型 → `build`）。只想重出页面就重跑 bootstrap，**不带任何构建变量**：菜单收敛写死在 `apps/web-ui/src/shared/lib/uiProfile.ts`（P6） |
 | 录屏 sidecar 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | bootstrap 一起装建，用的 pnpm 来自链路自己下的那颗 node。**起桥不需要你配 node**：启动器 export `MUNK_RUNTIME_ROOT` → distribution 布局直接用 runtime 里那颗 bundled node 跑 `standalone_bootstrap.js`；开发布局也先认链路下的那颗 `bin/pnpm`（P15）。两条都不看宿主 PATH |
 | 两份运行期产物（adb、`detect.onnx`） | bootstrap 自动取，源顺序写死"镜像先、官方兜"，**不用带参数**；都不通时把归档丢进 `dist/runtime-build/downloads/` 再跑一次 |
-| profile 的 `config.yaml`（模型通道 + 上面那四个 key） | 手填一次 |
+| profile 的 `config.yaml`（模型通道 + 上面那三个 key） | 手填一次 |
 | A2 导入出来的 plan | 重跑 A2 或页面「导入」，会得到**新的 plan_id** |
 | 历史 run 与产物（`<profile>/runs/*`） | 只能当留档，新机器不复现 |
 | Route B 用的 `<repo>/.munk/assets/plans/android-settings/smoke.json` | gitignore，要么按 `fixtures/munk_smoke/` 重建，要么走 Route A |

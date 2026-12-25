@@ -10,7 +10,7 @@ from munk.artifacts import (
     ARTIFACT_ID_ARTIFACT_MANIFEST,
     ARTIFACT_ID_DIAGNOSTICS,
 )
-from munk.config import ResolvedConfig, resolve_orchestration_policy, resolve_runner_runtime_name
+from munk.config import ResolvedConfig, resolve_orchestration_policy
 from munk.device import SupportsClose
 from munk.execution.models import CaseExecutionRequest, CaseExecutionResult, ExecutionOutcome
 from munk.running import RunnerRuntimeOutput, create_runner_runtime
@@ -176,7 +176,7 @@ class RunService:
             session.context = host_bundle.runtime_context
             runtime = create_runner_runtime(
                 resolved_config=self._resolved_config,
-                runtime_name=resolve_runner_runtime_name(self._resolved_config.config),
+                runtime_name="pointcheck",
                 event_sink=event_sink,
             )
             llm_observer = (

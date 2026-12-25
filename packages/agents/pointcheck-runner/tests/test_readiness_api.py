@@ -15,13 +15,12 @@ pytest.importorskip("munk.config")
 pytest.importorskip("munk_judge_local.service")
 
 from munk.config import MunkConfig  # noqa: E402
-from pointcheck.readiness_api import (TEXT_HEADER, ReadinessData,  # noqa: E402
+from pointcheck.readiness_api import (RUNTIME_NAME, TEXT_HEADER, ReadinessData,  # noqa: E402
                                       build_readiness_router, readiness_items, render_text)
 
 
 def config(**overrides):
     payload = {
-        "runner_runtime": {"runtime_name": "pointcheck"},
         "post_run": {"knowledge_post_action": False, "optimize_case": False},
         "agents": {"judge": {"tool_budget": 0}},
     }
@@ -34,7 +33,7 @@ def config(**overrides):
 
 
 def items(cfg, **kwargs):
-    probes = {"runtimes": ["local", "pointcheck"]}
+    probes = {"runtimes": ["local", RUNTIME_NAME]}
     probes.update(kwargs)
     return readiness_items(cfg, **probes)
 
@@ -64,7 +63,6 @@ def route():
 def test_the_pointcheck_shape_reports_every_item_green():
     entries = items(config())
     assert [item.key for item in entries] == [
-        "runner_runtime.runtime_name",
         "post_run.knowledge_post_action",
         "post_run.optimize_case",
         "agents.judge.tool_budget",
@@ -76,13 +74,12 @@ def test_the_pointcheck_shape_reports_every_item_green():
 def test_upstream_defaults_fail_their_own_items():
     """不写这几段 = 上游原行为（两条子操作都开、判官两轮），每一项都得单独报红。"""
     upstream = by_key(items(MunkConfig()))
-    assert not upstream["runner_runtime.runtime_name"].ok
     assert upstream["post_run.knowledge_post_action"].value
     assert upstream["post_run.optimize_case"].value
     assert upstream["agents.judge.tool_budget"].value == 2
 
 
-def test_no_config_file_says_so_instead_of_five_lies():
+def test_no_config_file_says_so_instead_of_four_lies():
     entries = items(None)
     assert [item.key for item in entries] == ["config.yaml"]
     assert not entries[0].ok
@@ -91,7 +88,7 @@ def test_no_config_file_says_so_instead_of_five_lies():
 def test_text_rendering_is_the_contract_the_self_check_greps():
     good = render_text(readiness_data(config()))
     assert "[FAIL]" not in good
-    assert any(line.startswith("[PASS] runner_runtime.runtime_name") for line in good.splitlines())
+    assert any(line.startswith("[PASS] post_run.knowledge_post_action") for line in good.splitlines())
 
     entries = items(MunkConfig())
     bad = render_text(readiness_data(MunkConfig()))
@@ -99,8 +96,7 @@ def test_text_rendering_is_the_contract_the_self_check_greps():
         sum(1 for item in entries if not item.ok), "红项的行数和判据一一对应，脚本数出来的才算数"
     assert sorted(line.split("] ")[1].split(" =")[0] for line in bad.splitlines()
                   if line.startswith("[FAIL]")) == \
-        ["agents.judge.tool_budget", "post_run.knowledge_post_action",
-         "post_run.optimize_case", "runner_runtime.runtime_name"]
+        ["agents.judge.tool_budget", "post_run.knowledge_post_action", "post_run.optimize_case"]
     assert any(line.startswith("       -> ") for line in bad.splitlines()), "红项要带得出手"
 
 
@@ -110,7 +106,7 @@ def test_route_answers_json_and_text(route):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["command"] == "pointcheck_readiness"
-    assert [item["key"] for item in body["data"]["items"]][0] == "runner_runtime.runtime_name"
+    assert [item["key"] for item in body["data"]["items"]][0] == "post_run.knowledge_post_action"
     assert body["data"]["config_source"] == "profile"
 
     text = route.client.get("/v1/pointcheck/readiness?fmt=text")

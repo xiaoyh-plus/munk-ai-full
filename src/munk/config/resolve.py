@@ -192,14 +192,6 @@ def resolve_runtime_config(config: MunkConfig) -> ResolvedRuntimeConfig:
     return ResolvedRuntimeConfig(**resolved_values)
 
 
-def resolve_runner_runtime_name(config: MunkConfig) -> str | None:
-    """`runner_runtime.runtime_name` 为空时返回 None，交给 entry point 自己的解析规则。"""
-    section = config.runner_runtime
-    if section is None:
-        return None
-    return (section.runtime_name or "").strip() or None
-
-
 @dataclass(frozen=True)
 class ResolvedPostRunChildConfig:
     knowledge_post_action: bool

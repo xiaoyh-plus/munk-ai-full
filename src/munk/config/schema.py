@@ -59,10 +59,6 @@ class MunkAgentsConfig(BaseModel):
     knowledge: AgentModelConfig | None = None
 
 
-class RunnerRuntimeConfig(BaseModel):
-    runtime_name: str | None = None
-
-
 class PostRunChildOperationsConfig(BaseModel):
     knowledge_post_action: bool = True
     optimize_case: bool = True
@@ -130,7 +126,6 @@ class MunkConfig(BaseModel):
     openai_compatible: OpenAICompatibleSection | None = None
     gemini: GeminiSection | None = None
     agents: MunkAgentsConfig | None = None
-    runner_runtime: RunnerRuntimeConfig | None = None
     post_run: PostRunChildOperationsConfig | None = None
     perception: PerceptionConfig | None = None
     proxy: ProxyConfig | None = None

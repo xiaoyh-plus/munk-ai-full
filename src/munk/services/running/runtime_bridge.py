@@ -10,8 +10,9 @@ from munk.running import (
     RunnerRuntimeContext,
     RunnerRuntimeResultData,
     build_runner_runtime_result_data,
+    runtime_override_keys,
 )
-from munk.services.models import RunnerKernelResult, RunPaths
+from munk.services.models import RunnerKernelResult, RunnerRuntimeParams, RunPaths
 
 
 def build_runner_request_from_case_execution_request(request: CaseExecutionRequest) -> RunnerRequest:
@@ -38,6 +39,7 @@ def build_runner_runtime_context(
     paths: RunPaths,
     device: DeviceDriver,
     perception: PerceptionProvider,
+    runtime: RunnerRuntimeParams,
     progress: AgentEventSink | None = None,
 ) -> RunnerRuntimeContext:
     return RunnerRuntimeContext(
@@ -47,6 +49,7 @@ def build_runner_runtime_context(
         device=device,
         perception=perception,
         progress=progress,
+        runtime={key: getattr(runtime, key) for key in runtime_override_keys()},
     )
 
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -159,3 +159,4 @@ class RunnerRuntimeContext:
     perception: PerceptionProvider
     attempt_index: int = 0
     progress: AgentEventSink | None = None
+    runtime: dict[str, RuntimeOverrideValue] = field(default_factory=dict)

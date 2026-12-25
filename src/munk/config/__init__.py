@@ -33,7 +33,6 @@ __all__ = [
     "resolve_openai_compatible_section",
     "resolve_role_model_config",
     "resolve_orchestration_config",
-    "resolve_runner_runtime_name",
     "resolve_post_run_child_config",
     "resolve_orchestration_policy",
     "resolve_runtime_config",
@@ -42,7 +41,6 @@ __all__ = [
     "split_flat_to_layered",
     "workspace_config_path",
     "RuntimeConfig",
-    "RunnerRuntimeConfig",
 ]
 
 _EXPORTS = {
@@ -75,7 +73,6 @@ _EXPORTS = {
     "resolve_openai_compatible_section": ("munk.config.resolve", "resolve_openai_compatible_section"),
     "resolve_role_model_config": ("munk.config.resolve", "resolve_role_model_config"),
     "resolve_orchestration_config": ("munk.config.resolve", "resolve_orchestration_config"),
-    "resolve_runner_runtime_name": ("munk.config.resolve", "resolve_runner_runtime_name"),
     "resolve_post_run_child_config": ("munk.config.resolve", "resolve_post_run_child_config"),
     "resolve_orchestration_policy": ("munk.config.resolve", "resolve_orchestration_policy"),
     "resolve_runtime_config": ("munk.config.resolve", "resolve_runtime_config"),
@@ -84,7 +81,6 @@ _EXPORTS = {
     "split_flat_to_layered": ("munk.config.layered", "split_flat_to_layered"),
     "workspace_config_path": ("munk.config.load", "workspace_config_path"),
     "RuntimeConfig": ("munk.config.schema", "RuntimeConfig"),
-    "RunnerRuntimeConfig": ("munk.config.schema", "RunnerRuntimeConfig"),
     "SettleMode": ("munk.config.schema", "SettleMode"),
 }
 

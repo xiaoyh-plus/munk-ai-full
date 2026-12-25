@@ -319,8 +319,14 @@ class PointcheckRunnerRuntime:
         if our_request.entry and our_request.entry != target_package:
             backend.launch(our_request.entry)
             warnings.append(f"从 {our_request.entry} 起跳（被测 App 的复位与冷启动由 Munk 做）")
+        # 步数与等待形状：行里写的 budget 最优先，其次读宿主交出来的那份 runtime 参数
+        # （配置或接口 override），两者都没写才用 Options 自己的默认。
+        runtime_params = getattr(context, "runtime", None) or {}
+        row_steps = getattr(getattr(request.case, "budget", None), "max_steps", None)
         opts = Options(reset_first=False, grade_with_model=True, reuse_screen=False, group_by_page=False,
-                       step_limit=int(getattr(getattr(request.case, "budget", None), "max_steps", 0) or 40),
+                       step_limit=row_steps or runtime_params.get("max_steps") or Options.step_limit,
+                       settle_timeout=runtime_params.get("settle_timeout") or Options.settle_timeout,
+                       settle_interval=runtime_params.get("interval") or Options.settle_interval,
                        sleeper=_cancellable_sleeper(cancel_controller))
         try:
             results, notes = run_rows([our_request], backend, provider, opts=opts)

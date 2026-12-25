@@ -70,7 +70,7 @@ def readiness_items(
     runtimes: list[str] | None = None,
 ) -> list[ReadinessItem]:
     """`runtimes` 是给单测留的注入口：线上不传，探这个进程自己登记了哪些 runner。"""
-    from munk.config import resolve_post_run_child_config, resolve_runner_runtime_name
+    from munk.config import resolve_post_run_child_config
 
     if config is None:
         return [
@@ -83,8 +83,6 @@ def readiness_items(
         runtimes = _registered_runtimes()
     post_run = resolve_post_run_child_config(config)
     return [
-        _item("runner_runtime.runtime_name", resolve_runner_runtime_name(config), RUNTIME_NAME, PER_RUN,
-              f"两个 runner runtime 并存时靠这条选执行器；不写或写错就是「没选」，上游会报 runtime 冲突/未找到。本进程已登记：{runtimes}"),
         _item("post_run.knowledge_post_action", post_run.knowledge_post_action, False, PER_RUN,
               "开着会在每行跑完后再发一次模型调用回写知识，点检只要报告，所以关掉省钱"),
         _item("post_run.optimize_case", post_run.optimize_case, False, PER_RUN,
@@ -93,7 +91,7 @@ def readiness_items(
               "判官读证据的轮数，0 = 只出一次模型请求；不设就是上游默认 2，每行多花一次工具往返"),
         ReadinessItem(key="entry_point.munk.runner.runtimes", value=RUNTIME_NAME in runtimes, expected=True,
                       ok=RUNTIME_NAME in runtimes, read_at="本进程已加载",
-                      why=f"配置选了 {RUNTIME_NAME}，但这个进程扫不到它的 entry point = 包没装（换机器要重装），跑一行只会拿到上游那句未找到"),
+                      why=f"上游的调用点写死了用 {RUNTIME_NAME}（台账 P8），这个进程扫不到它的 entry point = 包没装（换机器要重装），跑一行只会拿到那句未找到"),
     ]
 
 

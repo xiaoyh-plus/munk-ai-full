@@ -17,16 +17,16 @@
 1. **读的三份，按顺序**：本文（三条路和全部命令）→ `ENVIRONMENT.md` → `LOCAL_PATCHES.md`。
    **别把某台机器"已经装好了"当前提**：装环境那条链只认自己量的东西，缺 uv 直接抛，缺产物就重新取。
 2. **不在仓里、必须问人的三样**：① 模型通道（可用的是 `qwen3-vl-plus`，OpenAI 兼容地址、以 `/compatible-mode/v1` 结尾；host 和 key 属账号，不进仓也不进日志）；
-   ② profile 根的 `config/config.yaml` 那四行（`runner_runtime` / 两条 `post_run` / `agents.judge.tool_budget`）——
+   ② profile 根的 `config/config.yaml` 那三行（两条 `post_run` / `agents.judge.tool_budget`）——
    **`tool_budget: 0` 是为省额度设的，不是选定的默认值**，正式用要回上游的 2。
 3. **定过、不要自己改主意的规矩**：用法是"一张表跑完看报告"，第一次整表跑先用可跑子集且知道行数直接乘额度；
    落点是 WLAN 屏的行不走公网通道；判定严格按表里原文，对不上先改那一行而不是改代码；
    **不许为了省 token 做降级或多余操作**；任何上游改动登记进 `LOCAL_PATCHES.md`（原因 + 影响面）；
    能用单测验掉的事不花钱发模型请求，**付费那发由使用者自己点**。
-4. **还悬着的**：整表报告还要不要补东西（每行 `budget`、`is_core_case` 传得进去；plan 级"验收标准"那一维已定不做，判据与重开条件见台账撤销表）；
+4. **还悬着的**：整表报告还要不要补东西（每行 `budget`、`is_core_case` 传得进去；plan 级"验收标准"那一维不做，理由在 `LOCAL_PATCHES.md` 的"未改的上游事实"）；
    `src/pointcheck/config.example.json` 引用了一个内网文档 id，公网仓要不要脱敏；
    根 `README.md` 顶部指向本段，是长期留还是交付前撤掉；
-   **打字类行仍缺真机那一发**：通道已经换成设备句柄（P16，模拟器上中文写入实测通过），009 走完整 runner 循环还没跑过——那是付费的一发。
+   **打字类行仍缺真机那一发**：打字走设备句柄的自动化输入法（P16，模拟器上中文写入实测通过），009 走完整 runner 循环还没跑过——那是付费的一发。
 
 ## 怎么跑
 
@@ -51,7 +51,7 @@ munk serve --port 16888              # 官方入口，我们的东西靠 entry p
 | 事 | 在哪 |
 |---|---|
 | 我们的执行器被看见 | `packages/agents/pointcheck-runner/pyproject.toml` 里登记的 `munk.runner.runtimes` entry point（包必须 editable 装进环境） |
-| 选哪个执行器 | profile 配置 `local.runner_runtime.runtime_name: pointcheck`。两个 runtime 并存又不写这条，上游自己抛 `RunnerRuntimeConflictError` |
+| 选哪个执行器 | **写死在上游的调用点**（`src/munk/services/running/service.py:179` 传 `runtime_name="pointcheck"`）。不留配置键：这个分支只跑点检，两颗并存又不写配置时上游会抛 `RunnerRuntimeConflictError`，写死就没这个可能 |
 | 两条 post-run 子操作的成本开关 | profile 配置 `local.post_run.knowledge_post_action` / `optimize_case` |
 | 导入表、一句话生成表、配置自检三条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载 |
 | 录屏 sidecar | **起，没有开关**（上游原行为）。两种布局都用链路自己下的那颗 node，**不用把 node 挂进任何 PATH** |
@@ -114,9 +114,9 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 ```
 
 跑的是上游那套 pytest 入口：根 `pyproject.toml` 的 `pythonpath` / `testpaths` 里都有本包（P14），不用 `PYTHONPATH=`、也不单开 runner；不带路径跑 `python -m pytest` 时本包跟着全仓一起收。**框架只有 pytest 一个。**
-118 条按被测模块分成 12 个文件，验的是**机制**——读表、规划校验、语义定位、断言提取、结论折叠、按页分组、设备层逐字交给句柄的形状、产物形状、页面两条路由、配置自检——不代表模型质量，也不碰设备。
+119 条按被测模块分成 12 个文件，验的是**机制**——读表、规划校验、语义定位、断言提取、结论折叠、按页分组、设备层逐字交给句柄的形状、产物形状、页面两条路由、配置自检、宿主交出来的运行参数——不代表模型质量，也不碰设备。
 执行链只有真设备一条路：要看链路走通就按 A 跑一行。
-**检查项是随补丁长出来的，别拿文档里的数当基线**——跑一次，脚本 `print` 的就是判据（最近一轮：verifier 全 PASS / 0 failure，单测 118 passed）。
+**检查项是随补丁长出来的，别拿文档里的数当基线**——跑一次，脚本 `print` 的就是判据（最近一轮：verifier 全 PASS / 0 failure，单测 119 passed）。
 
 ### 读结果时的边界
 
@@ -167,7 +167,7 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 
 ## 已验证 / 仍是纸面
 
-**单测（12-24 实跑）**：`118 passed in 1.61s`，走的是上游 pytest 入口。不碰设备、不发请求，证明的是机制，不是模型质量。
+**单测（12-25 实跑）**：`119 passed in 1.60s`，走的是上游 pytest 入口。不碰设备、不发请求，证明的是机制，不是模型质量。
 
 **未验**：`order_for_reuse` 的分组逻辑有单测（`tests/test_runner.py`），**接屏在真机上未验，而且整表跑法里不生效**（每条子操作各自起设备会话，12-18 那发确实每行都从复位开始）；
 换 App / 换 ROM 后文字定位是否够用；可逆写行的还原语义（分类定过，代码没有）；需要打字的行（009，通道已换成设备句柄，缺真机那一发）；

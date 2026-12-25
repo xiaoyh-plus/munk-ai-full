@@ -30,7 +30,6 @@ from munk.running.runtime import (
 from munk.running.runtime_overrides import (
     MANAGED_CONTEXT_OVERRIDE_KEYS,
     RuntimeOverrideSpec,
-    apply_case_budget,
     apply_runtime_overrides,
     normalize_runtime_overrides,
     runtime_override_keys,
@@ -57,7 +56,6 @@ __all__ = [
     "RuntimeOverrideValue",
     "RuntimeOverrideSpec",
     "MANAGED_CONTEXT_OVERRIDE_KEYS",
-    "apply_case_budget",
     "apply_runtime_overrides",
     "build_runner_runtime_result_data",
     "create_runner_runtime",

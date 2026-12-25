@@ -4,7 +4,6 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, Mapping, TypeVar, cast
 
 from munk.execution.models import RuntimeOverrideValue
-from munk.testing.models import TestCase
 
 RuntimeOverrideValueKind = Literal["int", "float", "bool", "str"]
 _RuntimeParamsT = TypeVar("_RuntimeParamsT")
@@ -69,26 +68,6 @@ def normalize_runtime_overrides(
     overrides: Mapping[str, RuntimeOverrideValue],
 ) -> dict[str, RuntimeOverrideValue]:
     return {key: validate_runtime_override(key, value) for key, value in overrides.items()}
-
-
-def apply_case_budget(
-    runtime_params: _RuntimeParamsT,
-    case: TestCase,
-) -> _RuntimeParamsT:
-    """Let a case declare its own step/time cap.
-
-    Applied after the request overrides, so the table row is the binding limit and a
-    missing budget falls back to config or CLI.
-    """
-    budget = case.budget
-    if budget is None:
-        return runtime_params
-    overrides: dict[str, RuntimeOverrideValue] = {}
-    if budget.max_steps is not None:
-        overrides["max_steps"] = budget.max_steps
-    if budget.max_seconds is not None:
-        overrides["max_seconds"] = budget.max_seconds
-    return apply_runtime_overrides(runtime_params, overrides)
 
 
 def apply_runtime_overrides(

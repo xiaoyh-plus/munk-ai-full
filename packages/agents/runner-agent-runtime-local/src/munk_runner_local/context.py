@@ -21,7 +21,6 @@ from munk.running import (
     RunnerManagedPaths,
     RunnerRequest,
     RunnerRuntimeContext,
-    apply_case_budget,
     apply_runtime_overrides,
     build_case_brief,
 )
@@ -486,5 +485,4 @@ def build_run_start_params(*, request: RunnerRequest, resolved_config: ResolvedC
         app_target=request.app_target,
         device_ref=request.device_ref,
     )
-    params = replace(params, runtime=apply_runtime_overrides(params.runtime, request.runtime_overrides))
-    return replace(params, runtime=apply_case_budget(params.runtime, request.case))
+    return replace(params, runtime=apply_runtime_overrides(params.runtime, request.runtime_overrides))

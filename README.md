@@ -3,7 +3,7 @@
 > **本仓库的 `pointcheck-local` 分支是二次开发分支**，里面多了一个子项目：
 > [`packages/agents/pointcheck-runner/`](packages/agents/pointcheck-runner/README.md) —— 把 Android 点检表跑成 Munk 的 case，
 > 复用 Munk 自己的 web-ui 做入口和报告。要接手这件事，直接读那份 README 的"交接五条"和"怎么跑"，
-> 换机器前置条件看同目录 `ENVIRONMENT.md`，上游补丁（P1–P16，每条带 file:line 判据）、已知缺陷（U1）看仓库根 `LOCAL_PATCHES.md`。
+> 换机器前置条件看同目录 `ENVIRONMENT.md`，上游补丁（15 条，每条带 file:line 判据）、已知缺陷（U1）看仓库根 `LOCAL_PATCHES.md`。
 
 Local-first, self-improving AI testing engine across Android, iOS, and Web.
 
