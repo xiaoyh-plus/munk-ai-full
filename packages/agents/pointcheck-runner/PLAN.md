@@ -109,7 +109,7 @@
 
 **M0 可行性（2026-12-06 在本机过）**：这个 clone 起官方 `munk serve` 就能跑整条链，环境由 `scripts/bootstrap_standalone_dev.py` 建，口径见包内 `ENVIRONMENT.md` 与仓库根 `LOCAL_PATCHES.md` 的运行期依赖。adb 用链路自己取到的那份钉版，**不设 `MUNK_ADB_PATH`、不建软链**——那个变量会永久盖掉取件到位的钉版，而表面上一切正常。`munk doctor` 剩下那几项（onnxruntime、review 的 embedding 模型、playwright）点检不用到。许可证 Apache 2.0。遥测默认不发：`posthog_api_key` 默认 `None`，`telemetry/service.py:141` 第一行就 return。
 
-**直接复用（不重写）**：run 记录的存储形状与产物目录（`<profile>/runs/<run_id>/`，我们的四类产物落在它的根）、judge、web-ui、profile 配置与 entry point 机制、`PlanImportService` 那条落库链、整台设备侧（`AndroidDevice` 那颗句柄：观测、打字、点按、返回、滚动、屏幅、前台、起停 App、截图，见 P16——`munk_runtime.py:305` 把 `context.device` 原样交给我们的 backend，包里不自己发 adb）。界面定位不在其中——语义定位、断言提取、候选计数、非目标包过滤是我们这一套。上游的执行前重绑（`Action` 带 `match_type/match_texts/handle/target_ref`，多个候选拒绝执行，见 `pre_execute_target_matcher.py:20-59`）是同一套思路，我们的 `ui.py:pick()` 走自己的那一套。
+**直接复用（不重写）**：run 记录的存储形状与产物目录（`<profile>/runs/<run_id>/`，我们的四类产物落在它的根）、judge、web-ui、profile 配置与 entry point 机制、`PlanImportService` 那条落库链、整台设备侧（`AndroidDevice` 那颗句柄：观测、打字、点按、返回、滚动、屏幅、前台、起停 App、截图——`munk_runtime.py:305` 把 `context.device` 原样交给我们的 backend，包内不起子进程）。界面定位不在其中——语义定位、断言提取、候选计数、非目标包过滤是我们这一套。上游的执行前重绑（`Action` 带 `match_type/match_texts/handle/target_ref`，多个候选拒绝执行，见 `pre_execute_target_matcher.py:20-59`）是同一套思路，我们的 `ui.py:pick()` 走自己的那一套。
 
 **上游给的接缝**（改了哪些文件、每条判据都在 `LOCAL_PATCHES.md`，这里只留设计形状）：
 
