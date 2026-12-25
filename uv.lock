@@ -1907,6 +1907,11 @@ test = [
     { name = "pytest" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "munk-pointcheck-runner" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "build", marker = "extra == 'build'", specifier = ">=1.2.2" },
@@ -1957,6 +1962,9 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.34.0" },
 ]
 provides-extras = ["build", "export", "lint", "test"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "munk-pointcheck-runner", editable = "packages/agents/pointcheck-runner" }]
 
 [[package]]
 name = "munk-agent-base"
@@ -2321,6 +2329,23 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["openai", "google"], specifier = ">=1.86.1" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0.0" },
     { name = "pyyaml", specifier = ">=6.0.1" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "munk-pointcheck-runner"
+version = "0.1.0"
+source = { editable = "packages/agents/pointcheck-runner" }
+dependencies = [
+    { name = "munk-runner-agent-api" },
+    { name = "munk-shared-api" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "munk-runner-agent-api", editable = "packages/agents/runner-agent-api" },
+    { name = "munk-shared-api", editable = "packages/shared/shared-api" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0.0" },
 ]
 provides-extras = ["test"]
 

@@ -289,7 +289,7 @@ def _raises(fn, error: type[BaseException]) -> bool:
 
 
 def check_post_run_child_switches() -> None:
-    """P9：两个 post-run 子操作现在是上游的 `config.post_run` 开关。
+    """P2：两个 post-run 子操作现在是上游的 `config.post_run` 开关。
 
     顶掉的是网关下游那两个 `_run_*_if_needed`，所以这里只回答"关了对应函数还会不会被调"，
     不起子进程、不发请求。行为级验证走真实 result.json，记在 LOCAL_PATCHES.md。
@@ -328,24 +328,24 @@ def check_post_run_child_switches() -> None:
                 result=types.SimpleNamespace(case_id="001"),
                 resolved_config=None if config is None else types.SimpleNamespace(config=config),
             )
-            check(f"P9 gate: {label}", calls == expected, f"calls={calls} want={expected}")
+            check(f"P2 gate: {label}", calls == expected, f"calls={calls} want={expected}")
 
-        check("P9 defaults: an absent post_run section means the upstream behaviour",
+        check("P2 defaults: an absent post_run section means the upstream behaviour",
               (resolve_post_run_child_config(None).optimize_case,
                resolve_post_run_child_config(None).knowledge_post_action) == (True, True))
-        check("P9 defaults: a MunkConfig without the section is the same",
+        check("P2 defaults: a MunkConfig without the section is the same",
               (resolve_post_run_child_config(MunkConfig()).optimize_case,
                resolve_post_run_child_config(MunkConfig()).knowledge_post_action) == (True, True))
 
         sites = ast_call_sites("src/munk/services/running/operation_service.py", "run_case_completion_hooks")
-        check("P9 seam: every call site hands the resolved config to the gate",
+        check("P2 seam: every call site hands the resolved config to the gate",
               bool(sites) and all("resolved_config" in call_kwargs(node) for node in sites),
               f"{len(sites)} call site(s)")
 
         context = _profile_config_context()
         if context is not None:
             switches = resolve_post_run_child_config(context.config)
-            info("P9 this machine's config",
+            info("P2 this machine's config",
                  f"optimize_case={switches.optimize_case} knowledge_post_action={switches.knowledge_post_action}")
     finally:
         hooks._run_optimize_child_if_needed = optimize_original
@@ -403,13 +403,13 @@ def check_child_operation_home() -> None:
 
 
 def check_recording_bridge_command() -> None:
-    """P15：开发布局起桥只认链路自己下的那颗 node/pnpm，宿主 PATH 只在这颗不在时才看。
+    """P13：开发布局起桥只认链路自己下的那颗 node/pnpm，宿主 PATH 只在这颗不在时才看。
 
     P13 之后 Node 侧只剩 pnpm，但 `_build_command` 还是上游那句"从起 serve 那个进程的 PATH 找
     node 和 pnpm"。本机实测宿主有 node（v22.23.5）却没有 pnpm，这条直接抛错——那正是自启开关
     当初被加上的原因。现在链路自己在 `dist/runtime-dev/sidecars/node` 放了钉住的 v24 和
     corepack 的 pnpm，起桥就认这颗；argv 仍是上游那句，一字未改。这里用 stub 验命令形状，
-    真起桥那一次记在 LOCAL_PATCHES.md 的 P15。
+    真起桥那一次记在 LOCAL_PATCHES.md 的 P13。
     """
     import tempfile
     import types
@@ -445,32 +445,32 @@ def check_recording_bridge_command() -> None:
             bundled_cmd = RecordingBridgeManager._build_command(
                 stub(pnpm="/stub/host/bin/pnpm", node="/stub/host/bin/node",
                      provisioned_root=Path(tmp)), port=17899)
-            check("P15 dev 起桥先认链路自己下的那颗 pnpm（宿主 PATH 让位）",
+            check("P13 dev 起桥先认链路自己下的那颗 pnpm（宿主 PATH 让位）",
                   bundled_cmd[0] == str(bundled_pnpm), " ".join(bundled_cmd))
-            check("P15 换了那颗，argv 仍是上游那句 pnpm --dir … exec fastify",
+            check("P13 换了那颗，argv 仍是上游那句 pnpm --dir … exec fastify",
                   bundled_cmd[1:5] == ["--dir", str(project_dir), "exec", "fastify"],
                   " ".join(bundled_cmd))
-            check("P15 fastify 的参数尾部逐字是上游那句",
+            check("P13 fastify 的参数尾部逐字是上游那句",
                   bundled_cmd[5:] == ["start", "-l", "warn", "-a", "127.0.0.1", "-p", "17899", "dist/app.js"],
                   " ".join(bundled_cmd))
 
         # 2) 没跑过装环境链的开发机 → 退回上游那条，从 PATH 找
         host_cmd = RecordingBridgeManager._build_command(
             stub(pnpm="/stub/host/bin/pnpm", node="/stub/host/bin/node"), port=17899)
-        check("P15 bundled 那颗不在时才看宿主 PATH（上游行为没被我们抢走）",
+        check("P13 bundled 那颗不在时才看宿主 PATH（上游行为没被我们抢走）",
               host_cmd[0] == "/stub/host/bin/pnpm", " ".join(host_cmd))
 
         # 3) 两处都没有 → 上游那句报错，不自己拼一条能跑的命令
-        check("P15 bundled 与宿主都没有就是上游那句报错",
+        check("P13 bundled 与宿主都没有就是上游那句报错",
               _raises(lambda: RecordingBridgeManager._build_command(stub(), port=17899),
                       bridge_hooks.RecordingBridgeError))
 
         # 4) 子进程环境：bundled 的 bin 顶到 PATH 前面，corepack 的落点钉在项目内
         start_src = inspect.getsource(RecordingBridgeManager._start_process)
-        check("P15 起进程时把 bundled 的 bin 顶进子进程 PATH——shim 头行是 `#!/usr/bin/env node`",
+        check("P13 起进程时把 bundled 的 bin 顶进子进程 PATH——shim 头行是 `#!/usr/bin/env node`",
               'env["PATH"]' in start_src and "node_bin_dir" in start_src,
               start_src.splitlines()[1:6])
-        check("P15 COREPACK_HOME 指项目内、corepack 不许自己联网问默认 registry",
+        check("P13 COREPACK_HOME 指项目内、corepack 不许自己联网问默认 registry",
               "COREPACK_HOME" in start_src and "COREPACK_ENABLE_DOWNLOAD_PROMPT" in start_src)
 
         # 5) distribution（打包发布）那条路一个字没动
@@ -489,35 +489,35 @@ def check_recording_bridge_command() -> None:
         bridge_hooks.resolve_runtime_layout = upstream_layout
 
     built = (project_dir / "node_modules/fastify-cli/cli.js").exists()
-    info("P15 this machine's sidecar deps", "pnpm 装好了" if built else "未构建（真录时才报缺产物）")
+    info("P13 this machine's sidecar deps", "pnpm 装好了" if built else "未构建（真录时才报缺产物）")
 
 
 def check_recording_bridge_autostart_is_gone() -> None:
-    """P15 撤掉那个录屏自启开关，这里钉"它别再被悄悄加回来"。
+    """P13 撤掉那个录屏自启开关，这里钉"它别再被悄悄加回来"。
 
     加它的唯一理由是"dev 布局起不了桥，别在 lifespan 里把 serve 打死"（那个症状的根因在设备发现，见 P3）。
-    现在起桥认链路自己下的那颗，实测起得来也关得干净（LOCAL_PATCHES.md 的 P15），这个理由没了；
+    现在起桥认链路自己下的那颗，实测起得来也关得干净（LOCAL_PATCHES.md 的 P13），这个理由没了；
     留着它反而给交付形状多一个可关的口径，让 profile 里那行变成谁也看不出来的死值。
     """
     from munk.adapters.local_api.app import create_local_api_app
     from munk.adapters.local_api.server import serve_local_api
     from munk.config import MunkConfig
 
-    check("P15 serve_local_api 不再接管自启（回到上游签名）",
+    check("P13 serve_local_api 不再接管自启（回到上游签名）",
           "start_recording_bridge" not in inspect.signature(serve_local_api).parameters,
           sorted(inspect.signature(serve_local_api).parameters))
-    check("P15 上游 app 工厂自己那个参数还在——想关的调用方自己传，不由我们的配置接管",
+    check("P13 上游 app 工厂自己那个参数还在——想关的调用方自己传，不由我们的配置接管",
           "start_recording_bridge" in inspect.signature(create_local_api_app).parameters)
-    check("P15 `munk serve` 没有 --disable-recording-bridge",
+    check("P13 `munk serve` 没有 --disable-recording-bridge",
           "--disable-recording-bridge" not in source("src/munk/cli.py"))
-    check("P15 配置层没有 recording_bridge 这段，serve 那条路上也不提它",
+    check("P13 配置层没有 recording_bridge 这段，serve 那条路上也不提它",
           "RecordingBridgeConfig" not in source("src/munk/config/schema.py")
           and "resolve_recording_bridge_autostart" not in source("src/munk/config/resolve.py")
           and "recording_bridge" not in source("src/munk/adapters/cli/serve_command.py"))
 
     # 换机器最容易踩的是 profile 里那行残留：它现在既不报错也不生效，只能这样说明
     residual = MunkConfig.model_validate({"recording_bridge": {"autostart": False}})
-    check("P15 profile 里残留那行 recording_bridge 是被忽略的死值（不炸 serve，也不参与任何判定）",
+    check("P13 profile 里残留那行 recording_bridge 是被忽略的死值（不炸 serve，也不参与任何判定）",
           not hasattr(residual, "recording_bridge"))
 
 def check_plugin_router_mounting() -> None:
@@ -636,8 +636,8 @@ def check_plan_run_progress() -> None:
 def check_config_readiness_selfcheck() -> None:
     """配置生效自检只有一条路：服务端那个 readiness 路由，判据长在进程里。
 
-    换机器最容易漏的就是那几个 profile key（P8 选执行器、P9 两条子操作、judge 预算），
-    而"文件里写了"不等于"这个进程读到了"——那个只在起服务时读一次的录屏自启项已随 P15 撤掉。
+    换机器最容易漏的就是那几个 profile key（P8 选执行器、P2 两条子操作、judge 预算），
+    而"文件里写了"不等于"这个进程读到了"——那个只在起服务时读一次的录屏自启项已随 P13 撤掉。
     所以判据走上游运行期用的同一批 resolver，脚本里再写一份 YAML 解析就是第二份真相。
     我们那对 `check_env` 脚本已删——一个只读客户端去 grep 这份文本，等于把服务端已经有的判据
     抄成第二份，换机器时它自己就是最容易坏的那件。
@@ -1070,10 +1070,12 @@ def check_uv_is_the_only_resolver() -> None:
           and pointcheck.package_specs[0].name == "munk-pointcheck-runner"
           and pointcheck.package_specs[0].default_relpath == "packages/agents/pointcheck-runner",
           pointcheck.install_mode if pointcheck else "无 pointcheck")
-    openapi_src = module_source(assembly_common, "generate_local_api_openapi")
-    check("P12: 契约的两条腿——openapi 由 runtime 那颗 python 直接跑脚本（根 .venv 缺 recording/pointcheck），TS 类型看 pnpm",
-          "str(runtime_python)" in openapi_src and '"write"' in openapi_src
-          and "ensure_pnpm_available()" in recording_src and "uv_bin" not in openapi_src)
+    check("P12: 契约不进链路的自动腿（刷新归上游 generate:contracts），且本包在根 pyproject 的 dev 组里——根环境看不见它那条命令就会静默少 3 条路由",
+          "generate_local_api_openapi" not in source("scripts/bootstrap_standalone_dev.py")
+          and "generate_local_api_openapi" not in source("scripts/runtime_release/assembly.py")
+          and 'dev = ["munk-pointcheck-runner"]' in source("pyproject.toml")
+          and 'munk-pointcheck-runner = { path = "packages/agents/pointcheck-runner"' in source("pyproject.toml")
+          and "ensure_pnpm_available()" in recording_src)
 
     leftovers = [relative for relative in RETIRED_ENTRY_PATHS if (REPO / relative).exists()]
     check("P12/P14: 平行入口（setup / 取件 / check_env）、pip 兜底那份钉、假屏幕那条方案（cli/report/回归文件）都已从仓库删除",
@@ -1098,30 +1100,31 @@ RETIRED_CHANNEL_TOKENS = ("adb shell uiautomator dump", "uiautomator dump --wind
 
 
 def check_device_channel_is_the_upstream_handle() -> None:
-    """P16：观测与打字复用 Munk 那个 uiautomator2 句柄，自研的 adb 通道整条删掉。
+    """设备层：观测与打字全部复用 Munk 那颗 uiautomator2 句柄，包内不长第二条通道。
 
-    正向钉的是"只有一条通道"（九种设备动作都从 `context.device` 那颗句柄走），反向钉的是旧通道在包内
-    **一处字都不留**——留着就是第二份真相：读代码的人会以为还有一条兜底路，而它已经不被任何调用点执行。
+    正向钉的是"只有一条通道"（九种设备动作都从 `context.device` 那颗句柄走），反向钉的是
+    `RETIRED_CHANNEL_TOKENS` 那批名字在包内**一处字都不留**——留着就是第二份真相：读代码的人会以为还有一条兜底路，
+    而它已经不被任何调用点执行。这一段不进 `LOCAL_PATCHES.md`：改的全是我们自己的包，上游一个文件没动。
     """
     backend = source("packages/agents/pointcheck-runner/src/pointcheck/backend.py")
     runtime = source("packages/agents/pointcheck-runner/src/pointcheck/munk_runtime.py")
     ui = source("packages/agents/pointcheck-runner/src/pointcheck/ui.py")
     checker = source("packages/agents/pointcheck-runner/src/pointcheck/check.py")
-    check("P16 抓取走设备句柄，且抓不到 XML 必须报错（空树会被断言读成「文字不在」）",
+    check("设备层 抓取走设备句柄，且抓不到 XML 必须报错（空树会被断言读成「文字不在」）",
           "self.device.capture_observation_tree" in backend
           and 'if "<node" not in payload' in backend and "raise DeviceError" in backend)
-    check("P16 打字走设备句柄（中文要换自动化输入法，那套形状在上游）",
+    check("设备层 打字走设备句柄（中文要换自动化输入法，那套形状在上游）",
           "self.device.input_text" in backend and "input text" not in backend)
-    check("P16 句柄就是 Munk 传进来的那颗，包内不自己按 serial 连设备",
+    check("设备层 句柄就是 Munk 传进来的那颗，包内不自己按 serial 连设备",
           "DeviceBackend(" in runtime and "context.device" in runtime
           and "AndroidDevice.connect" not in runtime and "serial" not in backend)
-    check("P16 截图抄上游自己的写法（句柄给 BGR ndarray，cv2.imwrite 落进产物目录）",
+    check("设备层 截图抄上游自己的写法（句柄给 BGR ndarray，cv2.imwrite 落进产物目录）",
           "screenshot_bgr" in backend and "cv2.imwrite" in backend)
-    check("P16 「这一屏归谁」问设备（Frame.activity 的包名段），不按节点面积猜",
+    check("设备层 「这一屏归谁」问设备（Frame.activity 的包名段），不按节点面积猜",
           "def foreground_package" in ui and "foreground_package(frame.activity)" in checker
           and "outermost_package_areas" not in ui and "OVERLAY_RATIO" not in backend
           and "foreign_packages" not in ui and "foreign_packages" not in backend)
-    check("P16 起停只到 App 一级：复位归上游 start_state，这里只在跨 App 起跳时 app_start 那个包",
+    check("设备层 起停只到 App 一级：复位归上游 start_state，这里只在跨 App 起跳时 app_start 那个包",
           "self.device.app_start" in backend and "self.device.app_stop" in backend
           and "entry != target_package" in runtime)
     scanned = REPO / "packages/agents/pointcheck-runner"
@@ -1133,12 +1136,12 @@ def check_device_channel_is_the_upstream_handle() -> None:
                      and path.name != Path(__file__).name
                      for token in RETIRED_CHANNEL_TOKENS
                      if token in path.read_text(encoding="utf-8", errors="ignore")})
-    check("P16 旧通道（adb dump / 杀 server 自愈 / 窗口解析 / 白名单 / serial 起 backend）在包内一处不留",
+    check("设备层 旧通道（adb dump / 杀 server 自愈 / 窗口解析 / 白名单 / serial 起 backend）在包内一处不留",
           not strays, f"strays={strays[:6]}")
     spawning = sorted({str(path.relative_to(REPO))
                        for path in (scanned / "src" / "pointcheck").rglob("*.py")
                        if "subprocess" in path.read_text(encoding="utf-8")})
-    check("P16 设备层起不了子进程（src/pointcheck 里谁都不 import subprocess）",
+    check("设备层 起不了子进程（src/pointcheck 里谁都不 import subprocess）",
           not spawning, f"spawning={spawning}")
 
 
@@ -1174,7 +1177,7 @@ def check_probe_dispatch() -> None:
     上面那组钉是源码里的字，这里钉的是 argv——只在本机内存里换 `run_command` 和 `probe_pnpm`，
     既不碰网络也不起子进程，所以"这台机器装没装 uv/pnpm"不影响结论。
     """
-    from munk.runtime_distribution import assembly_common, build_env, build_env_assets, build_env_ios_bridge
+    from munk.runtime_distribution import build_env, build_env_assets, build_env_ios_bridge
 
     runtime_python = Path("/runtime/bin/python")
     pointcheck_dir = REPO / "packages/agents/pointcheck-runner"
@@ -1199,13 +1202,6 @@ def check_probe_dispatch() -> None:
         uv_calls,
         python_leg,
     )
-    openapi_calls: list[list[str]] = []
-    patch_and_record(
-        assembly_common,
-        {"run_command": _Probe.RECORD},
-        openapi_calls,
-        lambda: assembly_common.generate_local_api_openapi(runtime_python=runtime_python),
-    )
     check("P12: 装依赖这几条命令全由 uv 发起，没有一条落在 runtime python 自己的 pip 上",
           len(uv_calls) == 5 and all(argv[0] == fake_uv for argv in uv_calls),
           [argv[1:3] for argv in uv_calls])
@@ -1214,9 +1210,6 @@ def check_probe_dispatch() -> None:
           and any(argv[1:4] == ["pip", "install", "--python"] and str(runtime_python) in argv for argv in uv_calls)
           and any(argv[1:3] == ["pip", "check"] for argv in uv_calls)
           and any("-e" in argv and argv[argv.index("-e") + 1] == str(pointcheck_dir) for argv in uv_calls))
-    check("P12: 契约那条腿拼出的是 runtime python 直接跑脚本——那里才装齐 recording 和 pointcheck",
-          openapi_calls == [[str(runtime_python), str(assembly_common.LOCAL_API_OPENAPI_SCRIPT), "write"]],
-          openapi_calls)
 
     def fail_download(**_kwargs) -> None:
         raise RuntimeError("simulated download failure")

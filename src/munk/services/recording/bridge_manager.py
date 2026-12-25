@@ -15,7 +15,6 @@ from uuid import uuid4
 import httpx
 
 from munk.runtime_distribution import (
-    DEV_RUNTIME_ROOT,
     RecordingRuntimeAssetPaths,
     resolve_recording_runtime_asset_paths,
     resolve_runtime_layout,
@@ -148,7 +147,7 @@ class RecordingBridgeManager:
         layout = resolve_runtime_layout()
         if layout.sidecars_root is not None:
             roots.append(layout.sidecars_root.parent)
-        roots.append(DEV_RUNTIME_ROOT)
+        roots.append(layout.project_root / "dist" / "runtime-dev")
         for root in roots:
             paths = resolve_recording_runtime_asset_paths(runtime_root=root)
             if paths.node_bin.exists():

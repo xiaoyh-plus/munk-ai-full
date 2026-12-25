@@ -51,7 +51,6 @@ from munk.runtime_distribution import (
     dependency_fingerprint,
     ensure_runtime_python,
     ensure_uv_available,
-    generate_local_api_openapi,
     install_bundled_node_runtime,
     install_wheel_files,
     ios_bridge_asset_fingerprint,
@@ -495,7 +494,6 @@ def _sync_release_python_environment(
                 project_root=ROOT_DIR,
             )
         run_uv_pip_check(uv_bin=uv_bin, runtime_python=runtime_state.runtime_python, cwd=ROOT_DIR)
-    generate_local_api_openapi(runtime_python=runtime_state.runtime_python)
 
 
 def _write_release_manifest_for_target(

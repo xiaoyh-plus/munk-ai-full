@@ -32,10 +32,7 @@ from .registry import build_runtime_data_dir_relpaths
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 RUNTIME_VERSION_CONFIG = PROJECT_ROOT / "config" / "build" / "runtime-version.json"
 DEFAULT_DOWNLOAD_DIR = PROJECT_ROOT / "dist" / "runtime-build" / "downloads"
-# 开发槽位是固定位置（bootstrap 的 --runtime-root 默认值），运行期按同一处找回链路自己下的 node/pnpm。
-DEV_RUNTIME_ROOT = PROJECT_ROOT / "dist" / "runtime-dev"
 BUILD_REVIEW_KNOWLEDGE_SCRIPT = PROJECT_ROOT / "scripts" / "build_review_knowledge.py"
-LOCAL_API_OPENAPI_SCRIPT = PROJECT_ROOT / "scripts" / "generate_local_api_openapi.py"
 DEFAULT_REVIEW_KNOWLEDGE_SOURCE_ROOT = (
     PROJECT_ROOT
     / "packages"
@@ -278,17 +275,6 @@ def refresh_review_knowledge(
         f"skipped={payload['skipped_cases']} "
         f"db={payload['db_path']}"
     )
-
-
-def generate_local_api_openapi(
-    *,
-    runtime_python: Path,
-    project_root: Path = PROJECT_ROOT,
-    openapi_script: Path = LOCAL_API_OPENAPI_SCRIPT,
-) -> None:
-    """用运行环境那颗 python 生成契约——根 .venv 只装根项目的依赖，没有
-    munk-recording-agent-api 也没有 munk-pointcheck-runner，从那边生成会静默少掉路由。"""
-    run_command([str(runtime_python), str(openapi_script), "write"], cwd=project_root)
 
 
 def prepare_recording_runtime_assets(

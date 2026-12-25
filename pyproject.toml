@@ -86,7 +86,13 @@ Issues = "https://github.com/chaxiu/munk-ai/issues"
 [project.scripts]
 munk = "munk.cli:app"
 
+# 点检包只进 dev 组：`uv run --project .` 默认装它，而它不进 [project].dependencies，
+# 所以发布出去的 wheel 元数据不会指向一个 PyPI 上不存在的包。
+[dependency-groups]
+dev = ["munk-pointcheck-runner"]
+
 [tool.uv.sources]
+munk-pointcheck-runner = { path = "packages/agents/pointcheck-runner", editable = true }
 munk-judge-agent-api = { path = "packages/agents/judge-agent-api", editable = true }
 munk-judge-agent-runtime-local = { path = "packages/agents/judge-agent-runtime-local", editable = true }
 munk-knowledge-agent-api = { path = "packages/agents/knowledge-agent-api", editable = true }
@@ -277,7 +283,6 @@ pythonpath = [
   "packages/agents/review-agent-runtime-local/src",
   "packages/shared/perception-api/src",
   "packages/shared/perception-sdk-full/src",
-  "packages/agents/pointcheck-runner/src",
 ]
 testpaths = [
   "tests",

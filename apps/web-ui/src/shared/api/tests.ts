@@ -84,9 +84,8 @@ type PointcheckEnvelope<T> = {
   }
 }
 
-// 点检那两条路由走我们挂在 serve 上的 router（LOCAL_PATCHES 的 P8/P11）。它们不在
-// openapi/local-api.json 这份快照里，生成的 client 类型没有这两个 path，所以只能直接 fetch；
-// 错误包络两条共用一份，别写出第二种说法。
+// 点检那两条路由由本包挂在 serve 上（LOCAL_PATCHES 的 P10 / P12），快照里有它们。
+// 这里仍然直接 fetch：两条共用一份错误包络，别写出第二种说法。
 async function postPointcheck<T>(path: string, request: object): Promise<T> {
   const response = await fetch(path, {
     method: 'POST',

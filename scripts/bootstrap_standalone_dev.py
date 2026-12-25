@@ -14,7 +14,6 @@ if str(SRC_DIR) not in sys.path:
 
 from munk.runtime_distribution import (  # noqa: E402
     DEFAULT_DOWNLOAD_DIR,
-    DEV_RUNTIME_ROOT,
     PROJECT_ROOT,
     RUNTIME_VERSION_CONFIG,
     DependencyProject,
@@ -28,7 +27,6 @@ from munk.runtime_distribution import (  # noqa: E402
     ensure_runtime_python,
     ensure_supported_platform,
     ensure_uv_available,
-    generate_local_api_openapi,
     ios_bridge_asset_fingerprint,
     ios_bridge_runtime_assets_present,
     ios_bridge_source_assets_ready,
@@ -54,7 +52,7 @@ from munk.runtime_distribution import (  # noqa: E402
 )
 
 ROOT_DIR = PROJECT_ROOT
-DEFAULT_RUNTIME_ROOT = DEV_RUNTIME_ROOT
+DEFAULT_RUNTIME_ROOT = ROOT_DIR / "dist" / "runtime-dev"
 DEFAULT_BUILD_CONFIG = ROOT_DIR / "config" / "build" / "build.yaml"
 DEV_TEST_REQUIREMENTS = ("pytest>=8.0.0",)
 
@@ -197,7 +195,6 @@ def main() -> int:
         run_uv_pip_check(uv_bin=uv_bin, runtime_python=runtime_python, cwd=ROOT_DIR)
 
     _ensure_runtime_test_tools(uv_bin=uv_bin, runtime_python=runtime_python)
-    generate_local_api_openapi(runtime_python=runtime_python)
     copy_adb_sidecar(
         project_root=ROOT_DIR,
         runtime_root=runtime_root,
