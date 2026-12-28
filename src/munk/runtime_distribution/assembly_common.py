@@ -13,6 +13,8 @@ from .build_env import (
     DependencyProject,
     RuntimeVersionDefaults,
     copy_recording_runtime_assets,
+    copy_ui_runtime_assets,
+    ensure_bundled_pnpm,
     ensure_uv_available,
     extract_pbs_archive,
     find_runtime_python,
@@ -20,11 +22,15 @@ from .build_env import (
     load_knowledge_embed_model_release,
     prepare_knowledge_embed_model,
     prepare_recording_source_assets,
+    prepare_ui_source_assets,
     recording_runtime_asset_relpaths,
     recording_runtime_assets_present,
     recording_source_assets_ready,
+    resolve_recording_runtime_asset_paths,
+    resolve_recording_source_asset_paths,
     resolve_pbs_archive,
     run_command,
+    ui_runtime_asset_relpaths,
     verify_bundled_node_runtime,
 )
 from .registry import build_runtime_data_dir_relpaths
@@ -346,3 +352,39 @@ def prepare_recording_runtime_assets(
             forbidden_prefixes=("/opt/homebrew/", "/usr/local/opt/", str(project_root)),
         )
     return recording_assets
+
+
+def prepare_ui_runtime_assets(
+    *,
+    project_root: Path,
+    runtime_root: Path,
+    node_build_root: Path,
+    download_dir: Path,
+    previous_state: Mapping[str, object] | None,
+    recording_web_fingerprint_value: str,
+    needs_runtime_refresh: bool,
+    force: bool,
+    cwd: Path | None = None,
+) -> dict[str, str]:
+    """界面那一腿独立于录制：编译用的 node 只进 `node_build_root`，产物树里不留它。
+
+    上游把前端编译和拷贝写在录制那条腿里面，关掉录制后这条链子不再产出 `resources/core/recording-ui`；
+    服务把首页和非 `/v1` 路径都指向那个目录，所以缺了它界面整体 503，而不只是少了录制页。
+    """
+    ensure_bundled_pnpm(runtime_root=node_build_root, download_dir=download_dir)
+    web_changed = (
+        previous_state is not None
+        and previous_state.get("recording_web_fingerprint") != recording_web_fingerprint_value
+    )
+    source_paths = resolve_recording_source_asset_paths(project_root=project_root)
+    if force or web_changed or previous_state is None or not source_paths.recording_web_dist.exists():
+        prepare_ui_source_assets(
+            project_root=project_root,
+            force=force,
+            build_web=True,
+            cwd=cwd or project_root,
+        )
+    ui_dir = resolve_recording_runtime_asset_paths(runtime_root=runtime_root).recording_ui_dir
+    if force or needs_runtime_refresh or previous_state is None or not (ui_dir / "index.html").exists():
+        return copy_ui_runtime_assets(project_root=project_root, runtime_root=runtime_root)
+    return ui_runtime_asset_relpaths(runtime_root=runtime_root)

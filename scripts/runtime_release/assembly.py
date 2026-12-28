@@ -60,6 +60,7 @@ from munk.runtime_distribution import (
     pbs_target_triple,
     prepare_ios_bridge_source_assets,
     prepare_recording_runtime_assets,
+    prepare_ui_runtime_assets,
     prepare_workspace_external_assets,
     recording_bridge_fingerprint,
     recording_dependency_fingerprint,
@@ -81,6 +82,8 @@ DEFAULT_RELEASE_ARTIFACT_DIR = ROOT_DIR / "dist" / "runtime-build" / "release-ar
 DEFAULT_BUILD_CONFIG = ROOT_DIR / "config" / "build" / "build.yaml"
 DEFAULT_NO_REVIEW_BUILD_CONFIG = ROOT_DIR / "config" / "build" / "build.no-review.yaml"
 DEFAULT_SIGNING_ENV_FILE = Path("/Users/zhutao/.munk-release/secrets.env")
+# 编译前端用的那颗 node 只进这里，不进发布树：产物里没有东西要跑它。
+DEFAULT_UI_NODE_BUILD_ROOT = ROOT_DIR / "dist" / "runtime-dev"
 _run_subprocess = run_subprocess
 _format_subprocess_failure = format_subprocess_failure
 
@@ -298,11 +301,28 @@ def _assemble_release_target(
         cwd=ROOT_DIR,
     )
     ios_bridge_assets = _prepare_release_ios_bridge_assets(context=context, runtime_state=runtime_state)
+    # 录制开着时界面由录制那条腿带出来，关掉后必须自己补这一腿，否则产物里没有首页。
+    ui_assets = (
+        None
+        if context.recording_enabled
+        else prepare_ui_runtime_assets(
+            project_root=ROOT_DIR,
+            runtime_root=context.runtime_root,
+            node_build_root=DEFAULT_UI_NODE_BUILD_ROOT,
+            download_dir=context.args.download_dir.resolve(),
+            previous_state=context.previous_state,
+            recording_web_fingerprint_value=context.runtime_recording_web_fingerprint,
+            needs_runtime_refresh=runtime_state.needs_runtime_refresh,
+            force=context.args.force,
+            cwd=ROOT_DIR,
+        )
+    )
     manifest_path, launcher_path = _write_release_manifest_for_target(
         context=context,
         runtime_state=runtime_state,
         recording_assets=recording_assets,
         ios_bridge_assets=ios_bridge_assets,
+        ui_assets=ui_assets,
     )
     release_metadata = _finalize_release_artifacts(
         runtime_root=context.runtime_root,
@@ -379,9 +399,8 @@ def _build_release_assembly_context(
     runtime_recording_dependency_fingerprint = (
         recording_dependency_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
     )
-    runtime_recording_web_fingerprint = (
-        recording_web_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
-    )
+    # 前端指纹不按录制开关取：界面那一腿在录制关掉后仍然靠它决定要不要重编。
+    runtime_recording_web_fingerprint = recording_web_fingerprint(project_root=ROOT_DIR)
     runtime_recording_bridge_fingerprint = (
         recording_bridge_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
     )
@@ -502,6 +521,7 @@ def _write_release_manifest_for_target(
     runtime_state: ReleaseRuntimeState,
     recording_assets: dict[str, str] | None,
     ios_bridge_assets: dict[str, str] | None,
+    ui_assets: dict[str, str],
 ) -> tuple[Path, Path]:
     launcher_path = write_launcher(runtime_root=context.runtime_root, runtime_python=runtime_state.runtime_python)
     inspected_runtime = inspect_runtime_state(
@@ -527,7 +547,9 @@ def _write_release_manifest_for_target(
         adb_relpath=_release_adb_relpath(context.target_platform),
         launcher_relpath=_release_launcher_relpath(context.target_platform),
         ios_bridge_relpath=ios_bridge_assets["ios_bridge_relpath"] if ios_bridge_assets is not None else None,
-        recording_ui_relpath=recording_assets["recording_ui_relpath"] if recording_assets is not None else None,
+        recording_ui_relpath=(recording_assets if recording_assets is not None else ui_assets)[
+            "recording_ui_relpath"
+        ],
         recording_bridge_relpath=(
             recording_assets["recording_bridge_relpath"] if recording_assets is not None else None
         ),

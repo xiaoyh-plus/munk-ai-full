@@ -37,6 +37,7 @@ from munk.runtime_distribution import (  # noqa: E402
     load_state,
     prepare_ios_bridge_source_assets,
     prepare_recording_runtime_assets,
+    prepare_ui_runtime_assets,
     prepare_workspace_external_assets,
     recording_bridge_fingerprint,
     recording_dependency_fingerprint,
@@ -148,9 +149,8 @@ def main() -> int:
     runtime_recording_dependency_fingerprint = (
         recording_dependency_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
     )
-    runtime_recording_web_fingerprint = (
-        recording_web_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
-    )
+    # 前端指纹不按录制开关取：界面那一腿在录制关掉后仍然靠它决定要不要重编。
+    runtime_recording_web_fingerprint = recording_web_fingerprint(project_root=ROOT_DIR)
     runtime_recording_bridge_fingerprint = (
         recording_bridge_fingerprint(project_root=ROOT_DIR) if recording_enabled else "disabled"
     )
@@ -216,6 +216,19 @@ def main() -> int:
         recording_enabled=recording_enabled,
         cwd=ROOT_DIR,
     )
+    if not recording_enabled:
+        # 录制关掉后没人再编译前端，而 serve 的首页就读这一叠静态文件。
+        prepare_ui_runtime_assets(
+            project_root=ROOT_DIR,
+            runtime_root=runtime_root,
+            node_build_root=runtime_root,
+            download_dir=args.download_dir.resolve(),
+            previous_state=previous_state,
+            recording_web_fingerprint_value=runtime_recording_web_fingerprint,
+            needs_runtime_refresh=needs_runtime_refresh,
+            force=args.force,
+            cwd=ROOT_DIR,
+        )
     if ios_bridge_enabled:
         needs_ios_bridge_source_prepare = (
             args.force

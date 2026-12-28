@@ -23,9 +23,3 @@ runner:
   runtime_name: local
   install_mode: editable
   runtime_path: ../../packages/agents/runner-agent-runtime-local
-
-recording:
-  runtime_name: local
-  install_mode: editable
-  api_path: ../../packages/agents/recording-agent-api
-  runtime_path: ../../packages/agents/recording-agent-runtime-local

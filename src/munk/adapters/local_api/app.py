@@ -71,7 +71,8 @@ def _recording_ui_static_response(path: str) -> FileResponse | None:
 
 def create_local_api_app(
     *,
-    start_recording_bridge: bool = True,
+    # 交付的产物里没有 recording runtime，启动期一旦去建服务就直接抛不可用
+    start_recording_bridge: bool = False,
     recording_service: RecordingSessionService | None = None,
     interactive_service: InteractiveService | None = None,
     enable_mcp: bool = True,

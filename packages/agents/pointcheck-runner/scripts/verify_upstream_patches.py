@@ -1024,8 +1024,9 @@ def check_uv_is_the_only_resolver() -> None:
 
     node_cases = (
         ("prepare_recording_source_assets", build_env_assets,
-         ('"install", "--frozen-lockfile"', '"--dir"', '"run", "build"', '"run", "generate:local-api-types"',
-          "ensure_pnpm_available()")),
+         ('"install", "--frozen-lockfile"', '"--dir"', "_build_ui_dist(", "ensure_pnpm_available()")),
+        ("_build_ui_dist", build_env_assets,
+         ('"run", "generate:local-api-types"', '"run", "build"', "recording_web_dist")),
         ("prepare_ios_bridge_source_assets", build_env_ios_bridge,
          ('"install", "--frozen-lockfile"', '"-r", "build"', "ensure_pnpm_available()")),
         ("ensure_scrcpy_server_binary", build_env_assets,
@@ -1047,11 +1048,11 @@ def check_uv_is_the_only_resolver() -> None:
     rewriter = module_source(build_env_assets, "rewrite_runtime_bridge_node_module_symlinks")
     check("P12: pnpm store 的软链重写回来了，把指向源仓 store 的链改指 runtime 里的 store",
           all(token in rewriter for token in ("source_pnpm_store", "runtime_pnpm_store", "relative_to", "symlink_to")))
-    recording_src = module_source(build_env_assets, "prepare_recording_source_assets")
-    build_at = recording_src.find('"run", "build"')
+    ui_build_src = module_source(build_env_assets, "_build_ui_dist")
+    build_at = ui_build_src.find('"run", "build"')
     check("P12: TS 类型翻在 web build 之前（build 里含 type-check，顺序反了就红）",
-          0 < recording_src.find("generate:local-api-types") < build_at,
-          f"types@{recording_src.find('generate:local-api-types')} build@{build_at}")
+          0 < ui_build_src.find("generate:local-api-types") < build_at,
+          f"types@{ui_build_src.find('generate:local-api-types')} build@{build_at}")
     check("P13: 上游那两个 wrapper 原样转发，我们不替 pnpm 加参数",
           "pnpm_bin=pnpm_bin" in module_source(build_env, "ensure_scrcpy_server_binary")
           and "use_pnpm" not in module_source(build_env, "ensure_scrcpy_server_binary"))
@@ -1086,7 +1087,7 @@ def check_uv_is_the_only_resolver() -> None:
           and "generate_local_api_openapi" not in source("scripts/runtime_release/assembly.py")
           and 'dev = ["munk-pointcheck-runner"]' in source("pyproject.toml")
           and 'munk-pointcheck-runner = { path = "packages/agents/pointcheck-runner"' in source("pyproject.toml")
-          and "ensure_pnpm_available()" in recording_src)
+          and "ensure_pnpm_available()" in module_source(build_env_assets, "prepare_recording_source_assets"))
 
     leftovers = [relative for relative in RETIRED_ENTRY_PATHS if (REPO / relative).exists()]
     check("P12/P14: 平行入口（setup / 取件 / check_env）、pip 兜底那份钉、假屏幕那条方案（cli/report/回归文件）都已从仓库删除",
@@ -1180,6 +1181,88 @@ def patch_and_record(module: object, patches: dict[str, object], calls: list[lis
                 delattr(module, name)
             else:
                 setattr(module, name, value)
+
+
+def check_release_delivery_switches() -> None:
+    """P17：交付形态三个开关——录制关掉、iOS/Web 关掉、界面还在，编译用的 node 不进产物。
+
+    上游把这几件事绑在一根绳上：`build.yaml` 里那个 `recording:` 节既决定装不装录制 runtime，也决定
+    编不编前端、下不下 node；两颗设备 runtime 直接写在 core 清单里，本来没有开关。
+    判据一律问解析器（registry 的表、`resolve_workspace_sections`），不自已 parse 那份 YAML。
+    """
+    from munk.runtime_distribution import build_env_assets, registry
+    from munk.runtime_distribution.build_config import (
+        flatten_workspace_projects,
+        resolve_workspace_sections,
+    )
+
+    core_names = {package.name for package in registry.CORE_PACKAGE_SPECS}
+    check(
+        "P17: munk-recording-agent-api 在 core 清单——关录制后主包那 12 处模块级 import 才起得来",
+        "munk-recording-agent-api" in core_names,
+    )
+    check(
+        "P17: 录制 feature 只剩 runtime-local 那颗（功能关得掉，代码留着）",
+        {package.name for package in registry.FEATURE_SPECS_BY_NAME["recording"].package_specs}
+        == {"munk-recording-agent-runtime-local"},
+    )
+    check(
+        "P17: 两颗设备 runtime 离开 core 清单，改成默认关的 ios / web feature",
+        not {"munk-device-ios-runtime", "munk-device-web-runtime"} & core_names
+        and all(
+            registry.FEATURE_SPECS_BY_NAME[name].enabled_by_default is False for name in ("ios", "web")
+        ),
+    )
+    sections = resolve_workspace_sections(build_config=REPO / "config" / "build" / "build.yaml", project_root=REPO)
+    section_names = {str(section["name"]) for section in sections}
+    selected = {project.name for project in flatten_workspace_projects(sections)}
+    check(
+        "P17: build.yaml 选出来的形状——没有 recording / ios / web 节，被选包里有录制 api 而没有 runtime",
+        not {"recording", "ios", "web"} & section_names
+        and "munk-recording-agent-api" in selected
+        and not {"munk-device-ios-runtime", "munk-device-web-runtime", "munk-recording-agent-runtime-local"} & selected,
+        sorted(selected),
+    )
+    for config_relpath in ("config/build/build.yaml", "config/build/build.no-review.yaml"):
+        check(f"P17: {config_relpath} 里没有 recording: 这一节", "recording:" not in source(config_relpath))
+    root_pyproject = source("pyproject.toml")
+    check(
+        "P17: 根 pyproject 既不依赖也不 source 那两颗设备 runtime",
+        "munk-device-ios-runtime" not in root_pyproject and "munk-device-web-runtime" not in root_pyproject,
+    )
+    check('P17: 根 uv.lock 里没有 playwright——摘掉 Web runtime 的直接后果', 'name = "playwright"' not in source("uv.lock"))
+    assembly_relpath = "scripts/runtime_release/assembly.py"
+    bootstrap_relpath = "scripts/bootstrap_standalone_dev.py"
+    for entry in (assembly_relpath, bootstrap_relpath):
+        check(f"P17: {entry} 接了界面这一腿（录制关掉后没人编译前端，首页会静默 503）",
+              bool(ast_call_sites(entry, "prepare_ui_runtime_assets")))
+    assembly_sites = ast_call_sites(assembly_relpath, "prepare_ui_runtime_assets")
+    node_root_arg = call_kwarg(assembly_sites[0], "node_build_root") if assembly_sites else None
+    check("P17: 发布链把编译用的 node 指到构建槽，不指发布树",
+          isinstance(node_root_arg, ast.Name) and node_root_arg.id == "DEFAULT_UI_NODE_BUILD_ROOT"
+          and 'DEFAULT_UI_NODE_BUILD_ROOT = ROOT_DIR / "dist" / "runtime-dev"' in source(assembly_relpath)
+          and 'DEFAULT_RUNTIME_ROOT = ROOT_DIR / "dist" / "runtime-release"' in source(assembly_relpath))
+    check("P17: 界面目录仍进 manifest 的 core 归属，靠的是录制或界面两者之一给出的 relpath",
+          '(recording_assets if recording_assets is not None else ui_assets)[' in source(assembly_relpath))
+    check("P17: 起服务不再在启动期建 recording service——上游那个默认 True 在没有 recording runtime 的产物里会让 serve 直接退出",
+          "start_recording_bridge: bool = False," in source("src/munk/adapters/local_api/app.py"))
+    check("P17: 前端只有一处实现——录制的编译与拷贝都走 UI 那两个函数，不留第二份 copytree",
+          "copy_ui_runtime_assets(" in module_source(build_env_assets, "copy_recording_runtime_assets")
+          and "_build_ui_dist(" in module_source(build_env_assets, "prepare_recording_source_assets")
+          and module_source(build_env_assets, "copy_recording_runtime_assets").count("recording_web_dist") == 0)
+    ensure_src = module_source(build_env_assets, "ensure_bundled_pnpm")
+    check("P17: 构建槽里已经是钉住的那颗就不再重解 202M，只把它的 bin 顶进 PATH",
+          "NODE_RUNTIME_VERSION" in ensure_src and "install_bundled_node_runtime" in ensure_src
+          and 'env["PATH"] = os.pathsep.join' in ensure_src)
+    release_root = REPO / "dist" / "runtime-release"
+    if (release_root / "manifest.lock").exists():
+        sidecars = release_root / "sidecars"
+        info("P17 发布产物里的编译用 node",
+             "不在" if not (sidecars / "node").exists() else f"还在：{sorted(p.name for p in sidecars.iterdir())}")
+        info("P17 发布产物里的界面",
+             "在" if (release_root / "resources" / "core" / "recording-ui" / "index.html").exists() else "缺失")
+        info("P17 发布产物里的 pnpm store",
+             "不在" if not (sidecars / "node_modules" / ".pnpm").exists() else "还在")
 
 
 def check_probe_dispatch() -> None:
@@ -1308,6 +1391,7 @@ def main() -> int:
     check_ui_entry_profile_is_hardcoded()
     check_plan_verdict_buckets()
     check_uv_is_the_only_resolver()
+    check_release_delivery_switches()
     check_probe_dispatch()
     check_device_channel_is_the_upstream_handle()
     check_no_launcher_left()

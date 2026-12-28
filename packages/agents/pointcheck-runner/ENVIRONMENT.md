@@ -19,17 +19,17 @@ uv run --project . python scripts/bootstrap_standalone_dev.py
 它是一颗原生单文件二进制（`file` 出来是 Mach-O，不是脚本），installer 放 `~/.local/bin`，装完确认那个目录在 PATH 上；域名拿不动就从别的机器拷那颗二进制。
 上面三条与仓库根 `README.md` 的 Build Locally 块同源。
 
-跑起来之后它按这个顺序把环境做完（`scripts/bootstrap_standalone_dev.py:80-258`，只有第 4 步带 P 的是我们改的）：
+跑起来之后它按这个顺序把环境做完（`scripts/bootstrap_standalone_dev.py:80-270`，只有带 P 的那几处是我们改的）：
 
 1. **认平台、认 uv**（`:82-83`）——`ensure_uv_available()` 就是那句 `missing 'uv' executable` 的出处，平台不支持也在这里挡。
 2. **下 PBS 内嵌 Python**（`:90`）建 `dist/runtime-dev`，版本由 `config/build/runtime-version.json` 钉。
 3. **取知识 embed 模型**（`:122`）——选中的 workspace 里有 knowledge 包时；落包内 `resources/models/`（gitignore）。
-4. **下 bundled node，并用它自带的 npm 备好 pnpm**（`:147`，P13）——装进那颗 node 自己的 bin，`prefix` / `cache` / `registry` 全走命令行参数而不靠 npm 默认。提前到依赖之前是我们加的：上游问 pnpm 那句在 `prepare_recording_source_assets`（`build_env_assets.py:318`），下 node 那句却在 `copy_recording_runtime_assets`（`:402`）——按原样跑就是"先要 pnpm，后才有 node"。
-5. **同步 Python 依赖**（`:170`）：`uv lock --check` → `uv export --locked` → `uv pip install --python <那颗 PBS>`。
-6. **editable 装上全部本地 munk 包**（`:178`）——含本包，runner entry point 就是这么被登记的；装 perception 那颗时顺带取 **`detect.onnx`**（`install_strategies.py:38/74` → `assembly_common.py:180` 的 `prepare-icon-model`）；再刷 review 知识、跑一次 `uv pip check`。
-7. **装 dev 测试工具进 runtime**（`:198`）。
-8. **取钉版 platform-tools**（`:199`）——落仓库根 `android-adb/<os>/platform-tools/`（设备列表读的就是这里），并另拷一份进 runtime 的 `sidecars/android-adb/`；然后**建两个录屏 sidecar 与页面**（`:206`）。
-9. **写启动器** `dist/runtime-dev/bin/munk`（`:258`）。
+4. **下 bundled node，并用它自带的 npm 备好 pnpm**（`:148`，P13）——装进那颗 node 自己的 bin，`prefix` / `cache` / `registry` 全走命令行参数而不靠 npm 默认。提前到依赖之前是我们加的：上游问 pnpm 那句在 `prepare_recording_source_assets`（tag 的 `build_env_assets.py:255`），下 node 那句却在 `copy_recording_runtime_assets`（tag 的 `:336`）——按原样跑就是"先要 pnpm，后才有 node"。**交付形态（P17）里这一句走的是界面那条腿**：`recording` 与 `ios` 都关着，`:148` 那个 `if` 不成立，node 由 `prepare_ui_runtime_assets` → `ensure_bundled_pnpm` 下到 `dist/runtime-dev/sidecars/node`。
+5. **同步 Python 依赖**（`:167-174`）：`uv lock --check` → `uv export --locked` → `uv pip install --python <那颗 PBS>`。
+6. **editable 装上全部本地 munk 包**（`:177`）——含本包，runner entry point 就是这么被登记的；装 perception 那颗时顺带取 **`detect.onnx`**（`install_strategies.py:38/74` → `assembly_common.py:180` 的 `prepare-icon-model`）；再刷 review 知识、跑一次 `uv pip check`。
+7. **装 dev 测试工具进 runtime**（`:197`）。
+8. **取钉版 platform-tools**（`:198`）——落仓库根 `android-adb/<os>/platform-tools/`（设备列表读的就是这里），并另拷一份进 runtime 的 `sidecars/android-adb/`；然后**建页面**（`:205` 的录制腿关掉时走 `:221` 那条 UI 腿，见 P17），两个录屏 sidecar 在交付形态里不再建。
+9. **写启动器** `dist/runtime-dev/bin/munk`（`:270`）。
 
 **两颗解释器都在项目内**（uv 自己下的受管 CPython 建根 `.venv`，bootstrap 下的 PBS 由 `runtime-version.json` 钉），所以宿主机不必装 Python、也不用带 pip；
 这两个入口都不读系统那颗——上游文档里另有裸写 `python3 scripts/…` 的写法，本机 `/usr/bin/python3` 实测 import 期就挂（登记在 `LOCAL_PATCHES.md`），照抄那些行会撞在同一个地方。
@@ -89,7 +89,7 @@ local:
 |---|---|
 | Python 环境、`dist/runtime-dev`、启动器 | 跑一次 bootstrap |
 | `apps/web-ui` 的 `node_modules` 与 `dist`（gitignore） | bootstrap 装并建（根 `pnpm install --frozen-lockfile` → 契约翻成 TS 类型 → `build`，node 与 pnpm 都用链路下的那颗）。只想重出页面就重跑 bootstrap，**不带任何构建变量**：菜单收敛写死在 `apps/web-ui/src/shared/lib/uiProfile.ts`（P6）。页面没建出来只影响浏览器里那份报告页（路由 503），API 与判定不受影响 |
-| 录屏 sidecar 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | bootstrap 一起装建，node 与 pnpm 都是链路自己下的那颗（P13）：distribution 布局用 runtime 里的 bundled node 跑 `standalone_bootstrap.js`，开发布局认 `dist/runtime-dev/sidecars/node/bin/pnpm` |
+| 录屏 sidecar 的 `node_modules`、`dist/app.js`、`fetch-scrcpy-server/server.bin` | **交付形态（P17）不建**——`build.yaml` 里没有 `recording:` 节，`munk-recording-agent-runtime-local` 不装，serve 启动期也不建桥。把那一节加回来才走这条腿：node 与 pnpm 都是链路自己下的那颗（P13），distribution 布局用 runtime 里的 bundled node 跑 `standalone_bootstrap.js`，开发布局认 `dist/runtime-dev/sidecars/node/bin/pnpm` |
 | 三份运行期产物（钉版 adb、`detect.onnx` 77 MB、embed 模型 `nomic-embed-text-v1.5`） | bootstrap 自动取，源顺序写死"镜像先、官方兜"，**不用带参数**；都不通时把归档丢进 `dist/runtime-build/downloads/` 再跑一次。在不在位直接 `ls android-adb/<os>/platform-tools/adb` 和那份 `detect.onnx`——**别在 shell 里重算版本与 sha256**，那是上游 bootstrap 的事，第二处再算就是第二份真相。缺件的后果各不相同：`detect.onnx` 是 perception **构造期**就要，run 死在 context prepare 报 `[ONNXRuntimeError] 3 NO_SUCHFILE`，而那时规划那一发可能已经烧过 token；embed 模型缺了只让 `POST /v1/apps` 报 422（`build_service.py:153-159`），点检判定本身不用它；adb 缺件时 android 落在 `/v1/devices` 的 `data.discovery_failures` |
 | profile 的 `config.yaml`（模型通道 + 上面那三个 key） | 手填一次 |
 | A2 导入出来的 plan | 重跑 A2 或页面「导入」，会得到**新的 plan_id** |

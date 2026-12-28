@@ -38,8 +38,6 @@ dependencies = [
   "opencv-python-headless>=4.9.0.80",
   "munk-device-api>=0.1.0",
   "munk-device-android-runtime>=0.1.0",
-  "munk-device-ios-runtime>=0.1.0",
-  "munk-device-web-runtime>=0.1.0",
   "munk-perception-api>=0.1.0",
   "munk-agent-base>=0.1.0",
   "munk-runner-agent-api>=0.1.0",
@@ -101,8 +99,6 @@ munk-optimize-agent-api = { path = "packages/agents/optimize-agent-api", editabl
 munk-optimize-agent-runtime-local = { path = "packages/agents/optimize-agent-runtime-local", editable = true }
 munk-device-api = { path = "packages/devices/device-api", editable = true }
 munk-device-android-runtime = { path = "packages/devices/device-runtime-android", editable = true }
-munk-device-ios-runtime = { path = "packages/devices/device-runtime-ios", editable = true }
-munk-device-web-runtime = { path = "packages/devices/device-runtime-web", editable = true }
 munk-agent-base = { path = "packages/shared/agent-base", editable = true }
 munk-plan-agent-api = { path = "packages/agents/plan-agent-api", editable = true }
 munk-plan-agent-runtime-local = { path = "packages/agents/plan-agent-runtime-local", editable = true }

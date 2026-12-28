@@ -36,9 +36,3 @@ knowledge:
   shared_runtime_path: ../../packages/shared/knowledge-runtime-local
   api_path: ../../packages/agents/knowledge-agent-api
   runtime_path: ../../packages/agents/knowledge-agent-runtime-local
-
-recording:
-  runtime_name: local
-  install_mode: editable
-  api_path: ../../packages/agents/recording-agent-api
-  runtime_path: ../../packages/agents/recording-agent-runtime-local

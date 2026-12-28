@@ -33,6 +33,7 @@ from munk.runtime_distribution.build_env_assets import (
     NODE_RUNTIME_VERSION_MARKER_FILE,
     RecordingRuntimeAssetPaths,
     RecordingSourceAssetPaths,
+    copy_ui_runtime_assets,
     ensure_pnpm_available,
     recording_asset_fingerprint,
     recording_bridge_fingerprint,
@@ -44,9 +45,13 @@ from munk.runtime_distribution.build_env_assets import (
     resolve_node_distribution_archive,
     resolve_recording_runtime_asset_paths,
     resolve_recording_source_asset_paths,
+    ui_runtime_asset_relpaths,
 )
 from munk.runtime_distribution.build_env_assets import (
     copy_recording_runtime_assets as _copy_recording_runtime_assets_impl,
+)
+from munk.runtime_distribution.build_env_assets import (
+    ensure_bundled_pnpm as _ensure_bundled_pnpm_impl,
 )
 from munk.runtime_distribution.build_env_assets import (
     ensure_scrcpy_server_binary as _ensure_scrcpy_server_binary_impl,
@@ -56,6 +61,9 @@ from munk.runtime_distribution.build_env_assets import (
 )
 from munk.runtime_distribution.build_env_assets import (
     prepare_recording_source_assets as _prepare_recording_source_assets_impl,
+)
+from munk.runtime_distribution.build_env_assets import (
+    prepare_ui_source_assets as _prepare_ui_source_assets_impl,
 )
 from munk.runtime_distribution.build_env_downloads import (
     download_first_available,
@@ -413,6 +421,30 @@ def prepare_recording_source_assets(
     )
 
 
+def prepare_ui_source_assets(
+    *,
+    project_root: Path,
+    force: bool = False,
+    install: bool = False,
+    build_web: bool = False,
+    cwd: Path | None = None,
+) -> None:
+    _build_env_assets.ensure_pnpm_available = ensure_pnpm_available
+    _build_env_assets.run_command = run_command
+    _prepare_ui_source_assets_impl(
+        project_root=project_root,
+        force=force,
+        install=install,
+        build_web=build_web,
+        cwd=cwd,
+    )
+
+
+def ensure_bundled_pnpm(*, runtime_root: Path, download_dir: Path) -> None:
+    _build_env_assets.install_bundled_node_runtime = install_bundled_node_runtime
+    _ensure_bundled_pnpm_impl(runtime_root=runtime_root, download_dir=download_dir)
+
+
 def copy_recording_runtime_assets(*, project_root: Path, runtime_root: Path, download_dir: Path) -> dict[str, str]:
     _build_env_assets.install_bundled_node_runtime = install_bundled_node_runtime
     return _copy_recording_runtime_assets_impl(
@@ -623,7 +655,9 @@ __all__ = [
     "copy_adb_sidecar",
     "copy_ios_bridge_runtime_assets",
     "copy_recording_runtime_assets",
+    "copy_ui_runtime_assets",
     "default_state_path",
+    "ensure_bundled_pnpm",
     "ensure_pnpm_available",
     "ensure_scrcpy_server_binary",
     "ensure_supported_platform",
@@ -650,6 +684,7 @@ __all__ = [
     "prepare_ios_bridge_source_assets",
     "prepare_knowledge_embed_model",
     "prepare_recording_source_assets",
+    "prepare_ui_source_assets",
     "recording_asset_fingerprint",
     "recording_bridge_fingerprint",
     "recording_dependency_fingerprint",
@@ -669,6 +704,7 @@ __all__ = [
     "run_command",
     "run_uv_pip_check",
     "sync_project_dependencies",
+    "ui_runtime_asset_relpaths",
     "verify_android_platform_tools_archive",
     "verify_android_platform_tools_installation",
     "verify_bundled_node_runtime",

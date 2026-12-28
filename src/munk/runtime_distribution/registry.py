@@ -44,18 +44,6 @@ CORE_PACKAGE_SPECS: tuple[PackageSpec, ...] = (
         config_key="android_runtime_path",
     ),
     PackageSpec(
-        name="munk-device-ios-runtime",
-        default_relpath="packages/devices/device-runtime-ios",
-        config_section="device",
-        config_key="ios_runtime_path",
-    ),
-    PackageSpec(
-        name="munk-device-web-runtime",
-        default_relpath="packages/devices/device-runtime-web",
-        config_section="device",
-        config_key="web_runtime_path",
-    ),
-    PackageSpec(
         name="munk-shared-api",
         default_relpath="packages/shared/shared-api",
     ),
@@ -101,6 +89,14 @@ CORE_PACKAGE_SPECS: tuple[PackageSpec, ...] = (
         name="munk-runner-agent-api",
         default_relpath="packages/agents/runner-agent-api",
         config_section="runner",
+        config_key="api_path",
+    ),
+    # 关掉录制 feature 后这颗仍然要装：主包有 12 个文件在模块级 import munk.recording，
+    # 少它 `munk serve` 在 import 阶段就起不来。
+    PackageSpec(
+        name="munk-recording-agent-api",
+        default_relpath="packages/agents/recording-agent-api",
+        config_section="recording",
         config_key="api_path",
     ),
 )
@@ -263,13 +259,6 @@ FEATURE_SPECS: tuple[FeatureSpec, ...] = (
         install_mode="editable",
         package_specs=(
             PackageSpec(
-                name="munk-recording-agent-api",
-                default_relpath="packages/agents/recording-agent-api",
-                config_section="recording",
-                config_key="api_path",
-                layer="core",
-            ),
-            PackageSpec(
                 name="munk-recording-agent-runtime-local",
                 default_relpath="packages/agents/recording-agent-runtime-local",
                 config_section="recording",
@@ -278,6 +267,30 @@ FEATURE_SPECS: tuple[FeatureSpec, ...] = (
             ),
         ),
         layer_spec=RuntimeLayerSpec(runtime="local"),
+    ),
+    FeatureSpec(
+        name="ios",
+        install_mode="editable",
+        package_specs=(
+            PackageSpec(
+                name="munk-device-ios-runtime",
+                default_relpath="packages/devices/device-runtime-ios",
+                config_section="device",
+                config_key="ios_runtime_path",
+            ),
+        ),
+    ),
+    FeatureSpec(
+        name="web",
+        install_mode="editable",
+        package_specs=(
+            PackageSpec(
+                name="munk-device-web-runtime",
+                default_relpath="packages/devices/device-runtime-web",
+                config_section="device",
+                config_key="web_runtime_path",
+            ),
+        ),
     ),
 )
 

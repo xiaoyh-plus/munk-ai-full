@@ -158,6 +158,29 @@ def install_bundled_node_runtime(*, runtime_root: Path, download_dir: Path) -> N
     activate_bundled_pnpm(node_dir=runtime_paths.node_dir)
 
 
+def ensure_bundled_pnpm(*, runtime_root: Path, download_dir: Path) -> None:
+    """让本进程用上 `runtime_root` 下面那颗 node 的 pnpm；已经是钉住的那颗版本就不再重解一次。
+
+    只编译前端时这颗 node 住在构建槽，发布树里不留它，所以每次发布都会走到"已经装好"这条分支。
+    """
+    runtime_paths = resolve_recording_runtime_asset_paths(runtime_root=runtime_root)
+    marker_matches = (
+        runtime_paths.node_bin.exists()
+        and runtime_paths.node_version_marker.exists()
+        and runtime_paths.node_version_marker.read_text(encoding="utf-8").strip() == NODE_RUNTIME_VERSION
+    )
+    if not marker_matches:
+        install_bundled_node_runtime(runtime_root=runtime_root, download_dir=download_dir)
+        return
+    pnpm_name = "pnpm.cmd" if normalized_platform() == "windows" else "pnpm"
+    if not (runtime_paths.node_bin.parent / pnpm_name).exists():
+        activate_bundled_pnpm(node_dir=runtime_paths.node_dir)
+        return
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(runtime_paths.node_bin.parent), env.get("PATH", "")])
+    os.environ.update(env)
+
+
 def resolve_recording_source_asset_paths(*, project_root: Path) -> RecordingSourceAssetPaths:
     workspace_root = project_root.resolve()
     recording_web_dir = workspace_root / "apps" / "web-ui"
@@ -292,6 +315,58 @@ def recording_runtime_asset_relpaths(*, runtime_root: Path) -> dict[str, str]:
     }
 
 
+def _require_ui_source_paths(paths: RecordingSourceAssetPaths) -> None:
+    if not paths.workspace_package_json.exists():
+        raise RuntimeError(f"missing workspace package.json for recording assets: {paths.workspace_package_json}")
+    if not paths.workspace_lockfile.exists():
+        raise RuntimeError(f"missing pnpm lockfile for recording assets: {paths.workspace_lockfile}")
+    if not paths.workspace_manifest.exists():
+        raise RuntimeError(f"missing pnpm workspace manifest for recording assets: {paths.workspace_manifest}")
+    if not (paths.recording_web_dir / "package.json").exists():
+        raise RuntimeError(f"missing recording web package.json for recording assets: {paths.recording_web_dir / 'package.json'}")
+
+
+def _build_ui_dist(
+    *,
+    paths: RecordingSourceAssetPaths,
+    pnpm_bin: str,
+    workdir: Path,
+    force: bool,
+    install_required: bool,
+    build_web: bool,
+) -> None:
+    # 前端的类型腿吃 apps/web-ui/openapi/local-api.json，那份 JSON 是调用方在装依赖之后、
+    # 用运行环境那颗 python 生成的；必须在 web build 之前刷新，否则这次构建用的还是上一版的契约。
+    run_command([pnpm_bin, "--dir", str(paths.recording_web_dir), "run", "generate:local-api-types"], cwd=workdir)
+    if force or install_required or build_web or not paths.recording_web_dist.exists():
+        run_command([pnpm_bin, "--dir", str(paths.recording_web_dir), "run", "build"], cwd=workdir)
+
+
+def prepare_ui_source_assets(
+    *,
+    project_root: Path,
+    force: bool = False,
+    install: bool = False,
+    build_web: bool = False,
+    cwd: Path | None = None,
+) -> None:
+    paths = resolve_recording_source_asset_paths(project_root=project_root)
+    _require_ui_source_paths(paths)
+    pnpm_bin = ensure_pnpm_available()
+    workdir = cwd or paths.workspace_root
+    install_required = force or install or not paths.workspace_node_modules.exists()
+    if install_required:
+        run_command([pnpm_bin, "install", "--frozen-lockfile"], cwd=workdir)
+    _build_ui_dist(
+        paths=paths,
+        pnpm_bin=pnpm_bin,
+        workdir=workdir,
+        force=force,
+        install_required=install_required,
+        build_web=build_web,
+    )
+
+
 def prepare_recording_source_assets(
     *,
     project_root: Path,
@@ -303,14 +378,7 @@ def prepare_recording_source_assets(
     cwd: Path | None = None,
 ) -> None:
     paths = resolve_recording_source_asset_paths(project_root=project_root)
-    if not paths.workspace_package_json.exists():
-        raise RuntimeError(f"missing workspace package.json for recording assets: {paths.workspace_package_json}")
-    if not paths.workspace_lockfile.exists():
-        raise RuntimeError(f"missing pnpm lockfile for recording assets: {paths.workspace_lockfile}")
-    if not paths.workspace_manifest.exists():
-        raise RuntimeError(f"missing pnpm workspace manifest for recording assets: {paths.workspace_manifest}")
-    if not (paths.recording_web_dir / "package.json").exists():
-        raise RuntimeError(f"missing recording web package.json for recording assets: {paths.recording_web_dir / 'package.json'}")
+    _require_ui_source_paths(paths)
     if not paths.recording_bridge_package_json.exists():
         raise RuntimeError(
             f"missing recording bridge package.json for recording assets: {paths.recording_bridge_package_json}"
@@ -325,12 +393,14 @@ def prepare_recording_source_assets(
     )
     if install_required:
         run_command([pnpm_bin, "install", "--frozen-lockfile"], cwd=workdir)
-    # 前端的类型腿吃 apps/web-ui/openapi/local-api.json，那份 JSON 是调用方在装依赖之后、
-    # 用运行环境那颗 python 生成的；必须在 web build 之前刷新，否则这次构建用的还是上一版的契约。
-    run_command([pnpm_bin, "--dir", str(paths.recording_web_dir), "run", "generate:local-api-types"], cwd=workdir)
-    build_web_required = force or install_required or build_web or not paths.recording_web_dist.exists()
-    if build_web_required:
-        run_command([pnpm_bin, "--dir", str(paths.recording_web_dir), "run", "build"], cwd=workdir)
+    _build_ui_dist(
+        paths=paths,
+        pnpm_bin=pnpm_bin,
+        workdir=workdir,
+        force=force,
+        install_required=install_required,
+        build_web=build_web,
+    )
     build_bridge_required = force or install_required or build_bridge or not paths.recording_bridge_dist.exists()
     if build_bridge_required:
         run_command([pnpm_bin, "--dir", str(paths.recording_bridge_dir), "run", "build"], cwd=workdir)
@@ -366,6 +436,27 @@ def ensure_scrcpy_server_binary(
     )
 
 
+def copy_ui_runtime_assets(*, project_root: Path, runtime_root: Path) -> dict[str, str]:
+    source_paths = resolve_recording_source_asset_paths(project_root=project_root)
+    if not source_paths.recording_web_dist.exists():
+        raise RuntimeError(
+            "web-ui build output is missing; run prepare_ui_source_assets() before copying it "
+            f"from {source_paths.recording_web_dist}"
+        )
+    runtime_paths = resolve_recording_runtime_asset_paths(runtime_root=runtime_root)
+    if runtime_paths.recording_ui_dir.exists():
+        shutil.rmtree(runtime_paths.recording_ui_dir)
+    shutil.copytree(source_paths.recording_web_dist, runtime_paths.recording_ui_dir)
+    return {"recording_ui_relpath": os.path.relpath(runtime_paths.recording_ui_dir, runtime_root)}
+
+
+def ui_runtime_asset_relpaths(*, runtime_root: Path) -> dict[str, str]:
+    runtime_paths = resolve_recording_runtime_asset_paths(runtime_root=runtime_root)
+    if not (runtime_paths.recording_ui_dir / "index.html").exists():
+        raise RuntimeError(f"recording UI is missing under: {runtime_paths.recording_ui_dir}")
+    return {"recording_ui_relpath": os.path.relpath(runtime_paths.recording_ui_dir, runtime_root)}
+
+
 def copy_recording_runtime_assets(*, project_root: Path, runtime_root: Path, download_dir: Path) -> dict[str, str]:
     source_paths = resolve_recording_source_asset_paths(project_root=project_root)
     if not recording_source_assets_ready(project_root=project_root):
@@ -375,9 +466,7 @@ def copy_recording_runtime_assets(*, project_root: Path, runtime_root: Path, dow
         )
     runtime_paths = resolve_recording_runtime_asset_paths(runtime_root=runtime_root)
     preserve_symlinks = normalized_platform() != "windows"
-    if runtime_paths.recording_ui_dir.exists():
-        shutil.rmtree(runtime_paths.recording_ui_dir)
-    shutil.copytree(source_paths.recording_web_dist, runtime_paths.recording_ui_dir)
+    copy_ui_runtime_assets(project_root=project_root, runtime_root=runtime_root)
     if runtime_paths.recording_bridge_dir.exists():
         shutil.rmtree(runtime_paths.recording_bridge_dir)
     if runtime_paths.sidecars_node_modules_dir.exists():

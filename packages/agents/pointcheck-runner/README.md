@@ -56,7 +56,7 @@ munk serve --port 16888              # 官方入口，我们的东西靠 entry p
 | 选哪个执行器 | **写死在上游的调用点**（`src/munk/services/running/service.py:179` 传 `runtime_name="pointcheck"`）。不留配置键：这个分支只跑点检，两颗并存又不写配置时上游会抛 `RunnerRuntimeConflictError`，写死就没这个可能 |
 | 两条 post-run 子操作的成本开关 | profile 配置 `local.post_run.knowledge_post_action` / `optimize_case` |
 | 导入表、一句话生成表、配置自检三条路由 | `munk.local_api.routers` entry point，由 `create_local_api_app()` 扫描挂载 |
-| 录屏 sidecar | **起，没有开关**（上游原行为）。两种布局都用链路自己下的那颗 node，**不用把 node 挂进任何 PATH** |
+| 录屏 sidecar | **交付形态不建也不起**（P17：`build.yaml` 里没有 `recording:` 节，serve 的 `start_recording_bridge` 默认 `False`）。上游原版是"起，没有开关"。两条腿的 node 都由链路自己下，**不用把 node 挂进任何 PATH** |
 
 `MUNK_POINTCHECK_PROVIDER=script` 在起服务之前设，可省掉我们规划那一发（回放 `src/pointcheck/fixtures/device_settings_script.json`）。
 **它只关我们的通道**：Munk 的 judge 仍无条件跑，一行照样 ~3.6K token。它是临时验证用的，别当日常入口——脚本通道会把真跑变成回放。
@@ -182,7 +182,9 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 
 **单测（12-25 实跑）**：`119 passed in 1.60s`，走的是上游 pytest 入口。不碰设备、不发请求，证明的是机制，不是模型质量。
 
+**发布链（12-28 实跑）**：`scripts/assemble_standalone_runtime.py` 在 mac 上 `--skip-sign --skip-notarize` 跑通，产出的 `dist/runtime-release` 树自包含（Python、node 编译前的界面 `dist`、`sidecars/android-adb`、模型都在树内），用树里的 `bin/munk` 起 `serve` 后界面、`/healthz`、三条 pointcheck 路由与设备列表都在。
+
 **未验**：`order_for_reuse` 的分组逻辑有单测（`tests/test_runner.py`），**接屏在真机上未验，而且整表跑法里不生效**（每条子操作各自起设备会话，12-18 那发确实每行都从复位开始）；
 换 App / 换 ROM 后文字定位是否够用；可逆写行的还原语义（分类定过，代码没有）；需要打字的行（009，缺真机那一发）；
 `tool_budget: 2` 下复杂行能否靠补读屏翻案；**页面「一句话生成」的真模型那一发**（路由与弹窗已在脚本通道点通，真通道下的表质量与用量未验——要花额度，由你点）；
-**Windows 那一侧的整条链**（本机没有 Windows，只做过静态核对）；**发布链路 `assemble_standalone_runtime.py`**（纸面验过，没真打过包）。
+**Windows 那一侧的整条链**（本机没有 Windows，只做过静态核对）；**zip 解包到另一台机器再起服务**（打包用的是 macOS 自带 `ditto`，解包那一腿没走过）。

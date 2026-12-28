@@ -2,7 +2,7 @@
 
 这份文件只登记**现在还生效**的上游改动：改之前用户看到什么、改完变成什么、代码落在哪、换基线时怎么确认它还在。被撤掉的写法不进这份文件——git log 是它们的记录处。
 
-编号是条目的 id，**发出去不回收**：现存 12 条，下一个可用号是 **P17**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
+编号是条目的 id，**发出去不回收**：现存 13 条，下一个可用号是 **P18**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
 
 ## 基线
 
@@ -15,11 +15,11 @@
 
 所以本文与代码里的路径一律**不带** `munk-test/` 前缀。明确决定：**不跟踪上游、不考虑版本升级**，代价就是本文件必须完整。取仓库时**别用 `--depth 1`**（浅克隆推不到 GitHub，见 `packages/agents/pointcheck-runner/ENVIRONMENT.md`）。
 
-## 改动面（2026-12-25 现量）
+## 改动面（2026-12-28 现量）
 
 | 类别 | 数量 |
 |---|---|
-| 改上游**已有**文件（手写） | 49 个，+1040 / −207（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组也在这个文件） |
+| 改上游**已有**文件（手写） | 52 个，+1292 / −257（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组与 P17 摘掉的两颗设备 runtime 也在这个文件） |
 | 在上游目录里**新增**文件 | 5 个，全在 `apps/web-ui/`（`uiProfile.ts`、`useDeviceDiscoveryQuery.ts`、两条 mutation、一条 spec） |
 | 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +625/−58、`src/shared/contracts/generated/local-api.ts` +436/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
 | 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个 |
@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 177 PASS / 8 INFO / 0 failure（12-28 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 193 PASS / 10 INFO / 0 failure（12-28 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -118,9 +118,9 @@ uv run --project . --extra test python -m pytest packages/agents/pointcheck-runn
 #### P12　取件镜像排第一、本包进 feature 注册表与根 dev 组（uv 那套是上游自己的）
 
 - **① 下载改成镜像先、官方兜底**：新函数 `download_first_available()`，PBS 与 platform-tools 两处取件走它。**顺序写死在源码里，没有开关**。
-- **② `registry.py:161` 登记 `pointcheck` FeatureSpec**（默认开、editable）——本包因此和其余本地包一样被 bootstrap 装上。
+- **② `registry.py:157` 登记 `pointcheck` FeatureSpec**（默认开、editable）——本包因此和其余本地包一样被 bootstrap 装上。
 - **③ 本包登记进根 `pyproject.toml` 的 `[dependency-groups] dev`**（`:91-95`，配一条 `[tool.uv.sources]` 指本地路径）：`uv run --project .` 默认装 dev 组，所以上游那条 `generate:contracts` 用的根环境看得见本包，刷出来的快照带得上那 3 条路由。**不进 `[project].dependencies`**——那半会烤进 wheel 元数据，而我们不在 PyPI 上。
-- **改了哪些文件**：`src/munk/runtime_distribution/` 的 `build_env_downloads.py:68`、`build_env.py:130/187/214`、`build_env_android.py:27/171`、`registry.py:161`；`scripts/bootstrap_standalone_dev.py`、`scripts/assemble_standalone_runtime.py`、`scripts/runtime_release/assembly.py`；根 `pyproject.toml` 的 dev 组与那条 source（另有 P14 的一行在同一文件）、根 `uv.lock` 跟着重解。
+- **改了哪些文件**：`src/munk/runtime_distribution/` 的 `build_env_downloads.py:68`、`build_env.py:138/195/222`、`build_env_android.py:27/171`、`registry.py:157`；`scripts/bootstrap_standalone_dev.py`、`scripts/assemble_standalone_runtime.py`、`scripts/runtime_release/assembly.py`；根 `pyproject.toml` 的 dev 组与那条 source（另有 P14 的一行在同一文件）、根 `uv.lock` 跟着重解。
 - **怎么确认还在**：`verify_upstream_patches.py::check_uv_is_the_only_resolver()`。手量三条：`grep -rn --include='*.py' "^def probe_uv" src/munk/runtime_distribution` 应**零命中**——命中就是我们又在 uv 旁边长了第二条解析路（uv 那条本身是上游的形状，不进本条登记）；`grep -rn "generate_local_api_openapi" scripts src` 也应**零命中**——刷新契约归上游自己那两条（根 `package.json:12-13` 的 `generate:contracts` / `check:contracts`，走 `uv run --project .`），**建环境和发布链都不替人跑它**，`v0.34.1` 就是如此；`uv run --project . python -c "import pointcheck"` 应成功——它一红，`generate:contracts` 就会**静默**刷出少 3 条路由的快照。
 - **实跑**（0 token、不碰设备）：`pnpm -w run generate:contracts` 由根环境跑通，两份快照重出（JSON +625/−58、TS +436/−58），`pnpm -w run check:contracts` 两条都报 up to date，`pnpm --dir apps/web-ui run type-check` 通过。
 
@@ -146,7 +146,7 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 
 还有一处顺序要修：上游是先检查 pnpm、后下载 node，检查那步依赖后面才装的东西，所以 bootstrap 和 assembly 各加一次调用，把下载 node 提到那两步之前。
 
-**改了哪些文件**：`build_env_assets.py:27/:90/:158/:328` +69/−3、`services/recording/bridge_manager.py:128/:141/:344/:378` +41/−4、`runtime_distribution/__init__.py` 两行导出 +2/0、`scripts/bootstrap_standalone_dev.py:147`、`scripts/runtime_release/assembly.py:363`（后两个文件里还有 P12 的改动）。
+**改了哪些文件**：`build_env_assets.py:27/:90/:158/:340` +69/−3、`services/recording/bridge_manager.py:128/:141/:344/:378` +41/−4、`runtime_distribution/__init__.py` 两行导出 +2/0（P17 在同一文件又加了两行）、`scripts/bootstrap_standalone_dev.py:148`、`scripts/runtime_release/assembly.py:383`（后两个文件里还有 P12 与 P17 的改动；`build_env_assets.py:340` 那段在 P17 后被抽进 `_build_ui_dist`，录制和界面共用）。
 
 **由哪个检查钉着**：`check_uv_is_the_only_resolver()`（与 P12 共用）、`check_recording_bridge_command()`、`check_recording_bridge_autostart_is_gone()`。
 
@@ -162,10 +162,28 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 - **判据**：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；页面这块的判据在 `verify_upstream_patches.py::check_ui_entry_profile_is_hardcoded()`（13 条），不在文档。
 - 重建页面（`dist` 不进仓，每台机器自己 build，**不带任何环境变量**；node/pnpm 用链路自己下的那颗，见 P13）：`export PATH="$PWD/dist/runtime-dev/sidecars/node/bin:$PATH"` → 仓库根 `pnpm install --frozen-lockfile` → `pnpm --dir apps/web-ui run build-only`。
 
+#### P17　交付形态只装 Android 点检用得上的那几颗包
+
+**为什么改**：上游把"装不装录屏 runtime""编不编前端""下不下 node"三件事绑在 `config/build/build.yaml` 同一个 `recording:` 节上，而 iOS / Web 两颗设备 runtime 写死在 `CORE_PACKAGE_SPECS` 里根本没有开关。后果是这套只跑 Android 的交付背着 202 MB 的 node、playwright 一整棵树和两颗用不上的设备 runtime（产物 zip 原本 2.1 GB）。
+
+**背景**：`recording` 这个 feature 上游本来就默认关（`registry.py:28` 那句 `enabled_by_default: bool = False`），`build.yaml` 里那个节才把它打开；一旦关掉，全仓**没有任何地方**再跑 `pnpm --dir apps/web-ui run build`，也没有地方把 `dist` 拷进产物——serve 的首页和非 `/v1` 路径都读 `resources/core/recording-ui`，于是缺的不是录制页，是整张界面。`v0.34.1` 的 CI 也印证这根绳：`release.yml:149/181` 只 `pnpm install`，编译留给打包。
+
+**怎么改**：
+
+- **包清单**（`registry.py`）：`munk-recording-agent-api` 从 recording feature 挪进 core——主包 12 个文件模块级 import `munk.recording`，少它 `munk serve` 在 import 阶段就起不来；`recording` feature 因此只剩 `munk-recording-agent-runtime-local` 那颗。两颗设备 runtime 离开 core，各自包成一个 feature（`ios` / `web`，`config_section="device"` 与 `ios_runtime_path` / `web_runtime_path` 两个键沿用上游自己的命名）。
+- **根 `pyproject.toml`**：那两颗的依赖行与 `[tool.uv.sources]` 行各删两条，`uv.lock` 跟着重解。
+- **前端那一腿**（`build_env_assets.py`）：新增 `prepare_ui_source_assets` / `copy_ui_runtime_assets` / `ui_runtime_asset_relpaths` 与 `_build_ui_dist`，`prepare_recording_source_assets` 和 `copy_recording_runtime_assets` 改成调它们，前端仍只有一处实现、不留第二份 copytree。`assembly_common.py` 新增 `prepare_ui_runtime_assets()`：node 只进 `node_build_root`，界面目录进 `runtime_root`。两个入口脚本在录制关闭时各补一次调用——发布链指 `DEFAULT_UI_NODE_BUILD_ROOT`（`dist/runtime-dev`，编译用的 node 因此不进产物树），开发链指 dev 树自己。
+- **manifest**：web 指纹改成无条件计算，`_write_release_manifest_for_target` 多收一份 `ui_assets`，界面 relpath 取 `(recording_assets if recording_assets is not None else ui_assets)["recording_ui_relpath"]`。键名 `recording_ui_relpath` / `recording_web_dist` 与环境变量 `RECORDING_WEB_DIR` 都不改——它们被前端的构建脚本和 serve 的读路径一起指着，改名是另一件事。
+- **起服务**（`app.py:75`）：`create_local_api_app` 的 `start_recording_bridge` 默认从 `True` 改 `False`。lifespan 启动期走 `context.get_recording_service().bridge_manager`，那颗 service 构造时 `resolve_recording_runtime()` 找不到 entry point 就抛 `RecordingRuntimeUnavailableError`，uvicorn 报 `Application startup failed` 整个进程退出——不是"录制用不了"，是服务根本起不来。
+
+**改了哪些文件**：`src/munk/runtime_distribution/` 的 `registry.py` +32/−19、`build_env_assets.py` +106/−17、`build_env.py` +36/0、`assembly_common.py` +42/0、`__init__.py` +2/0；`src/munk/adapters/local_api/app.py` +2/−1；`scripts/runtime_release/assembly.py` +26/−4、`scripts/bootstrap_standalone_dev.py` +16/−3；`config/build/build.yaml` 与 `build.no-review.yaml` 各删那 6 行 `recording:`；根 `pyproject.toml` −4、根 `uv.lock` −149。产物：zip 375 MB、树 817 MB、`sidecars/` 只剩 `android-adb`、`resources/core/recording-ui/index.html` 在位。
+
+**由哪个检查钉着**：`verify_upstream_patches.py::check_release_delivery_switches()`（15 条 PASS + 3 条 INFO，INFO 只读产物树）。判据一律问解析器——`registry.CORE_PACKAGE_SPECS` / `FEATURE_SPECS_BY_NAME` 加 `resolve_workspace_sections` / `flatten_workspace_projects`，**不自己写那份 YAML 的解析**（自写一份就会和上游那颗 loader 漂）。
+
 #### P14　单测
 
 接进上游本来就有的 pytest 入口——根 `pyproject.toml:311` 的 `[tool.pytest.ini_options] testpaths` **加一条**（这就是本条唯一的上游改动，一行），跑法用现成的 `test` extra（`pyproject.toml:68`）：`uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q`。119 条按被测模块拆成 12 个自足文件，每个文件只 import 被测包、文件名跟着被测模块。包内没有第二套执行面：`src/pointcheck/` 不含 `cli.py` / `report.py`，测试里没有假设备后端和 demo 夹具——跑一行只有 Munk + 真设备，产物由上游出。
-- **判据**：`git diff --numstat v0.34.1 -- pyproject.toml` 应为 `7 0`（本条 1 行 + P12③ 的 6 行）；`ls packages/agents/pointcheck-runner/src/pointcheck/cli.py` 应 No such file；verifier 的 `RETIRED_ENTRY_PATHS` / `RETIRED_ENTRY_POINTS` 已把被删的那几个名字纳管——包内任何源码或文档再指着它们就红。
+- **判据**：`git diff --numstat v0.34.1 -- pyproject.toml` 应为 `7 4`（本条 1 行 + P12③ 的 6 行，减号那 4 行是 P17 摘掉的两颗设备 runtime）；`ls packages/agents/pointcheck-runner/src/pointcheck/cli.py` 应 No such file；verifier 的 `RETIRED_ENTRY_PATHS` / `RETIRED_ENTRY_POINTS` 已把被删的那几个名字纳管——包内任何源码或文档再指着它们就红。
 
 ### 仓库根 `README.md`（唯一被改的上游文档）
 
@@ -176,10 +194,10 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 - **`uv lock --check` 在 baseline 上就不满足**：`v0.34.1` 签入时根包写 `0.34.1`、锁里钉 `0.34.0`。所以改过任何 `pyproject.toml`（包括刚 clone 没改）都要先 `uv run --project . python scripts/update_uv_locks.py`，否则 bootstrap 第一句就抛。这是上游自带的，不是我们引入的。
 - **上游文档写着裸 `python3 scripts/…`**：那三个脚本 import 期就要 pydantic，本机 `/usr/bin/python3` 各实测一次全挂。我们用 `uv run --project . python …`，但 `CONTRIBUTING.md`、`scripts/README.md`、`packages/shared/perception-sdk-full/README.md` 里那几处**不改**（上游文档我们只动仓库根 `README.md`），换基线时别把它当成冲突。
 
-- **iOS 设备工厂在所有平台都注册，探测异常不吞**：`munk-device-ios-runtime` 在 `CORE_PACKAGE_SPECS`（`src/munk/runtime_distribution/registry.py:46-51`）里，而 `FeatureSpec`（同文件 `:25-32`）**没有 OS 字段**，所以 Windows 上照样注册 iOS 工厂；它的探测要 `xcrun simctl`（`packages/devices/device-runtime-ios/src/munk_device_ios/discovery.py:117-122`，`swallow_errors=False`，`_run_json_command:174-189` 把 `FileNotFoundError` 原样抛）和 sidecar 产物（`src/munk/services/ios/ios_device_bridge_manager.py:112-115`）。这就是 P3 在交付目标上要挡的那一发。
-- **Windows 退出崩**：`bridge_manager.py` 的 `_terminate_process_group` 用 POSIX-only 的 `os.killpg`（except 只捕 `ProcessLookupError`），而 serve 默认起录屏桥，所以 Windows 上每次退出都会 `AttributeError`。`git show v0.34.1:src/munk/services/recording/bridge_manager.py` 里 killpg 就在 409/410 行——**tag 自带，我们这段没动**（该文件相对 baseline 只有 dev 分支那几行，见 P13）。真要修：Windows 分支用 `process.terminate()` + `taskkill /F /T /PID`（`start_new_session=True` 在 Windows 是空操作，不带 `/T` 会留下 node 子进程）。
+- **iOS 设备工厂在所有平台都注册，探测异常不吞**：`v0.34.1` 里 `munk-device-ios-runtime` 在 `CORE_PACKAGE_SPECS`（那份 `registry.py:47`）里，而 `FeatureSpec`（同文件 `:25`）**没有 OS 字段**，所以 Windows 上照样注册 iOS 工厂；它的探测要 `xcrun simctl`（`packages/devices/device-runtime-ios/src/munk_device_ios/discovery.py:117-122`，`swallow_errors=False`，`_run_json_command:174-189` 把 `FileNotFoundError` 原样抛）和 sidecar 产物（`src/munk/services/ios/ios_device_bridge_manager.py:112-115`）。**P17 之后交付产物里没装那颗包**，工厂连 entry point 都没有，这一发在交付形态里根本不会出现；P3 那层隔离留的是"装了但探测不了"那种（换机器时把 ios feature 开回来就会遇到）。
+- **Windows 退出崩**：`bridge_manager.py` 的 `_terminate_process_group` 用 POSIX-only 的 `os.killpg`（except 只捕 `ProcessLookupError`），而 serve 默认起录屏桥，所以 Windows 上每次退出都会 `AttributeError`。`git show v0.34.1:src/munk/services/recording/bridge_manager.py` 里 killpg 就在 409/410 行——**tag 自带，我们这段没动**（该文件相对 baseline 只有 dev 分支那几行，见 P13）。**P17 之后交付形态走不到这一发**：启动期不再建桥（`start_recording_bridge` 默认 `False`），收尾 `if context.recording_service is not None` 那句也就跳过；iOS 桥那颗同理，`shutdown()` 在 `_process is None` 时直接返回（`ios_device_bridge_manager.py:139-142`）。真要修：Windows 分支用 `process.terminate()` + `taskkill /F /T /PID`（`start_new_session=True` 在 Windows 是空操作，不带 `/T` 会留下 node 子进程）。
 - **judge runtime 不支持按名选**：`resolve_judge_runtime_factory()` 在装有两个以上 judge runtime 且未传名字时抛冲突，而调用侧 `src/munk/services/judge_runtime.py:9-13` 永远不传。我们没注册第二个 judge runtime（P8 只管 runner），所以今天不触发；**要挂自定义 judge 时这是第一道墙**。`packages/agents/judge-agent-api` 与 `judge-agent-runtime-local/pyproject.toml` 相对 baseline diff 为空。
-- **`run case --platform android` 会 `load()` 该 group 下全部 factory**，未装的顶层 import 连坐 android——所以 `playwright==1.59.0` 必须留在依赖图里（见 P12），web runtime 的顶层 import 不做延迟。
+- **`run case --platform android` 会 `load()` 该 group 下全部 factory**，未装的顶层 import 连坐 android——所以装了 web runtime 的形态里 `playwright==1.59.0` 必须在依赖图里（`munk_device_web/device.py:16` 顶层 import 它，不做延迟）。**P17 把 `web` feature 关掉后 playwright 整棵不在锁里**（`grep -c 'name = "playwright"' uv.lock` 现在 0 命中），这条连坐跟着消失；把 `web` 开回来就得重解锁、重新带上它。
 - **点检表没有"哪几行共同验一条需求"这一维**（用户 12-24 定：不做）。往 `/v1/plans:import` 送 `acceptance_criteria` 时 importer **不报错也不落库**——`import_service.py:53-94` 建 plan 时不读那个键，`_normalize_cases` 的白名单里没有它。真要做，先让 importer 透传，或绕过它直接 `PlanStore.save`。
 - **license 元数据自相矛盾**：根 `pyproject.toml:22` 的分类器写 AGPL v3，而 `License.txt` 全文是 Apache-2.0（仓库内 AGPL 字样仅此一处）。任何人接手都会得出"这是 AGPL，不能 internal 用"的错误结论。建议改成 `Apache Software License`。`License.txt` 相对 baseline **diff 为空**；根 `pyproject.toml` 相对 baseline 只有 7 行（P12③ 的 dev 组 + P14 的那条 `testpaths`），**没有一行碰过 license 元数据**（上游侧只有 `.gitignore` +2：一条 `package-lock.json` 通吃三处目录，加一行为什么）。
 
@@ -189,7 +207,7 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 2. **`detect.onnx`（77 MB）与 `onnxruntime` / `rapidocr`**：取件在 bootstrap 里（`prepare_project_build_artifacts` → `build_helpers.py prepare-icon-model`），落 `packages/shared/perception-sdk-full/src/munk_perception_full/resources/models/detect/detect.onnx`（gitignore）。缺了 run 死在 context prepare 报 `NO_SUCHFILE`。发布口径：**归编译机下载、随离线包分发**，内网机器拿不到该域名。OCR 三个模型随源码入库。同一条取件腿还带 **知识 embed 模型 `nomic-embed-text-v1.5`**（`runtime-version.json` 的 `knowledge_embed_model`，上游 `prepare_knowledge_embed_model()` 验 sha256，落 `packages/shared/knowledge-runtime-local/src/munk_knowledge_local/resources/models/`，同样 gitignore；本机 12-24 在位，`onnx/model_int8.onnx` 137,296,292 字节，`encode_documents` 现测出 `(2, 768)`）。`POST /v1/apps` 建知识索引要吃它，缺了 `build_service.py:153-159` 抛 `knowledge embedding model directory not found` 并被路由翻成 422。
 3. **必须按 lock 装，不能只按 pyproject 下限**：按 pip 直接解析会漂——实测 66 个包漂到最新 majors，`pydantic-ai-slim` 1.89.1→2.79.0 删掉了 `Agent(output_retries=...)`（plan / review / runner 三处调用点），表现为 `run failed: Agent.__init__() got an unexpected keyword argument 'output_retries'`。
 4. **adb**：Munk 的设备列表只认 `<repo>/android-adb/<os>/platform-tools/adb`，那条查找**不回退 PATH**（`resolver.py:163-167`）但**先读 `MUNK_ADB_PATH` / `ADBUTILS_ADB_PATH`**。所以**别设那个变量、别建软链**："这台下载太慢，先用本机 SDK 的 adb"一旦留在环境里，取到位的钉版（37.0.0）就永远轮不到，而表面上一切正常——那台 Windows 机器上真实发生过。**取件成功 ≠ 生效**，这件事文件在不在是量不出来的：怀疑被盖过就查起 serve 那个进程的环境 `ps eww <pid>`，别改代码。两个镜像源都不通时的兜底不是设变量：把归档放进 `dist/runtime-build/downloads/`（文件名照 `runtime-version.json` 里 URL 的末段）再跑一次，上游照样校验 sha256 与 `Pkg.Revision`。我们的包不发 adb，adb 这条只剩 Munk 的设备 runtime 和 uiautomator2 在用：u2 → adbutils 先读 `ADBUTILS_ADB_PATH`、没有才 `which adb`（`adbutils/_utils.py:91-96`），而上游在连设备之前会 `export_adb_env()` 把解析结果同时写进那两个变量（`src/munk/paths.py:48-53`；run 路径 `runtime_host.py:117`）。**所以同一个坑盖两段**：`MUNK_ADB_PATH` 一旦被人在 shell 里设过，钉版在设备列表和句柄两侧都轮不到。`munk doctor --fix` 只装 Playwright Chromium、adb 那行**只报不修**。
-5. **`apps/web-ui/dist` 与两个 sidecar 的产物**（`node_modules`、`dist`、`server.bin`）：bootstrap 建，见 P13。**`fetch-scrcpy-server 3.3.3` 那一步必须真跑到**——`ensureServerBinary` 只做 `fs.access`、`bridge_manager.py` 的 pre-flight 只查文件在不在，两处都不会补下载。GitHub release asset 本机可达；拿不动时才用 `MUNK_SCRCPY_SERVER_BINARY` 手动指路径。
+5. **`apps/web-ui/dist` 与两个 sidecar 的产物**（`node_modules`、`dist`、`server.bin`）：bootstrap 建，见 P13。**交付形态只建界面那一份**（`resources/core/recording-ui`，由 P17 那条 UI 腿编译，node 落 `dist/runtime-dev` 不进产物），两个 bridge 的 sidecar 在录制和 iOS 都关掉后不再产生。**`fetch-scrcpy-server 3.3.3` 那一步只在把 `recording` 开回来时才必须真跑到**——`ensureServerBinary` 只做 `fs.access`、`bridge_manager.py` 的 pre-flight 只查文件在不在，两处都不会补下载。GitHub release asset 本机可达；拿不动时才用 `MUNK_SCRCPY_SERVER_BINARY` 手动指路径。
 6. **profile 根的 `config/config.yaml`**（macOS `~/Library/Application Support/MunkAI/`、Windows `%LOCALAPPDATA%\MunkAI\`）：模型通道（base_url / model / api_key，**属账号，永不进仓也不进日志**）之外还要 `local.post_run.knowledge_post_action: false` + `optimize_case: false` + `local.agents.judge.tool_budget: 0`（都在 P2）。**用哪颗 runner 不在这张表里**——写死在源码，见 P8。**生效值只由那个服务进程自己报**：`curl "http://127.0.0.1:16888/v1/pointcheck/readiness?fmt=text"`（P10 挂的只读路由，4 项，判据在 `src/pointcheck/readiness_api.py`；它量不出 `MUNK_ADB_PATH` 盖过钉版，那一维看进程环境）。这几条不是都要重启才生效——`post_run` / `agents.judge` 每次运行现读，改上游 Python 源码才要重启；**不用背这张表，readiness 会逐项告诉你生效值和它是哪一类**。分层只影响**同步**：`SHARED_TOP_LEVEL` 不含 `post_run`，`sanitize_shared_for_sync` 会把它剔掉（P2 的 `agents` 是 shared 键、会随团队配置同步）。旧机器 profile 里若还留着 `runner_runtime:` 或 `recording_bridge: autostart: false` 那几行，它们都是被忽略的死值（`MunkConfig` 不声明未知键也不报错），要人自己删——**我们不动别人的机器**。
 7. 遥测默认关：`config/defaults.py:78-81` 的 `posthog_api_key=None`，不设 `MUNK_TELEMETRY_POSTHOG_API_KEY` 就不外发。官方入口另有一处行为差别：**MCP 默认开着**（不要就 `munk serve --disable-mcp`）。
 
