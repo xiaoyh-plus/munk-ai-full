@@ -24,7 +24,7 @@ uv run --project . python scripts/bootstrap_standalone_dev.py
 1. **认平台、认 uv**（`:82-83`）——`ensure_uv_available()` 就是那句 `missing 'uv' executable` 的出处，平台不支持也在这里挡。
 2. **下 PBS 内嵌 Python**（`:90`）建 `dist/runtime-dev`，版本由 `config/build/runtime-version.json` 钉。
 3. **取知识 embed 模型**（`:122`）——选中的 workspace 里有 knowledge 包时；落包内 `resources/models/`（gitignore）。
-4. **下 bundled node，并用它自己的 corepack 备好 pnpm**（`:148`，P13）。提前到依赖之前是我们加的：上游问 pnpm 那句在 `prepare_recording_source_assets`（`build_env_assets.py:299`），下 node 那句却在 `copy_recording_runtime_assets`（`:383`）——按原样跑就是"先要 pnpm，后才有 node"。
+4. **下 bundled node，并用它自带的 npm 备好 pnpm**（`:147`，P13）——装进那颗 node 自己的 bin，`prefix` / `cache` / `registry` 全走命令行参数而不靠 npm 默认。提前到依赖之前是我们加的：上游问 pnpm 那句在 `prepare_recording_source_assets`（`build_env_assets.py:318`），下 node 那句却在 `copy_recording_runtime_assets`（`:402`）——按原样跑就是"先要 pnpm，后才有 node"。
 5. **同步 Python 依赖**（`:170`）：`uv lock --check` → `uv export --locked` → `uv pip install --python <那颗 PBS>`。
 6. **editable 装上全部本地 munk 包**（`:178`）——含本包，runner entry point 就是这么被登记的；装 perception 那颗时顺带取 **`detect.onnx`**（`install_strategies.py:38/74` → `assembly_common.py:180` 的 `prepare-icon-model`）；再刷 review 知识、跑一次 `uv pip check`。
 7. **装 dev 测试工具进 runtime**（`:198`）。

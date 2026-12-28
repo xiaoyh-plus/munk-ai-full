@@ -19,7 +19,7 @@
 
 | 类别 | 数量 |
 |---|---|
-| 改上游**已有**文件（手写） | 49 个，+1026 / −207（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组也在这个文件） |
+| 改上游**已有**文件（手写） | 49 个，+1040 / −207（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组也在这个文件） |
 | 在上游目录里**新增**文件 | 5 个，全在 `apps/web-ui/`（`uiProfile.ts`、`useDeviceDiscoveryQuery.ts`、两条 mutation、一条 spec） |
 | 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +625/−58、`src/shared/contracts/generated/local-api.ts` +436/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
 | 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个 |
@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 174 PASS / 8 INFO / 0 failure（12-25 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 177 PASS / 8 INFO / 0 failure（12-28 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -124,15 +124,31 @@ uv run --project . --extra test python -m pytest packages/agents/pointcheck-runn
 - **怎么确认还在**：`verify_upstream_patches.py::check_uv_is_the_only_resolver()`。手量三条：`grep -rn --include='*.py' "^def probe_uv" src/munk/runtime_distribution` 应**零命中**——命中就是我们又在 uv 旁边长了第二条解析路（uv 那条本身是上游的形状，不进本条登记）；`grep -rn "generate_local_api_openapi" scripts src` 也应**零命中**——刷新契约归上游自己那两条（根 `package.json:12-13` 的 `generate:contracts` / `check:contracts`，走 `uv run --project .`），**建环境和发布链都不替人跑它**，`v0.34.1` 就是如此；`uv run --project . python -c "import pointcheck"` 应成功——它一红，`generate:contracts` 就会**静默**刷出少 3 条路由的快照。
 - **实跑**（0 token、不碰设备）：`pnpm -w run generate:contracts` 由根环境跑通，两份快照重出（JSON +625/−58、TS +436/−58），`pnpm -w run check:contracts` 两条都报 up to date，`pnpm --dir apps/web-ui run type-check` 通过。
 
-#### P13　Node 只有一条路：pnpm 由链路自己下的那颗 node 提供，装环境与起桥都认它
+#### P13　pnpm 不靠机器上装，由链路自己下的那颗 node 给
 
-- **现象**：node 本来就是链路自己下的运行期产物（`v0.34.1` 就有），官方 node 自带 corepack——node 归链路放，pnpm 也归链路放，"操作者得再装一个工具"这个前提不存在；留着 npm 那条路只是多一种产物树形（npm 树 vs pnpm store），这台机器真漂过一次类型。另一半在运行期：起录屏桥的是 serve 那个进程，它按**宿主 PATH** 找 node/pnpm，看不见链路刚下好的那颗（本机宿主是 v22、链路钉 v24，让宿主赢等于解释器随机器漂）。
-- **改完**：`install_bundled_node_runtime` 装完 node 后用这颗 node 当解释器跑 `corepack enable pnpm --install-directory <node>/bin`（`COREPACK_HOME=<node>/corepack`，registry 镜像先、官方兜底），成功后把 `<node>/bin` 前插本进程 PATH，上游那句 `shutil.which("pnpm")` 才命中项目内这颗。运行期同样的次序：`provisioned_node_paths()` 先看当前 `sidecars_root` 的父目录、再看 `resolve_runtime_layout().project_root / "dist" / "runtime-dev"`（两颗都用上游自己的 `resolve_recording_runtime_asset_paths()` 换算），`_development_pnpm_bin()` 找到就用 `<node>/bin/pnpm`（Windows `pnpm.cmd`）、找不到才退回 `shutil_which`，`_start_process()` 把那个 bin 目录顶进子进程 PATH 并设 `COREPACK_HOME`。**顶 PATH 和钉 `COREPACK_HOME` 两件少不得任一件**：bundled 的 `bin/pnpm` 只是 shim，头一行是 `#!/usr/bin/env node`——不顶 PATH，它和它拉起的 fastify 都漂回宿主那颗；不设那个变量，它漂回宿主 `~/.cache/node/corepack` 并联网抓默认 registry。
-- **顺带的两处**：TS 类型那条命令补回调用点（`pnpm --dir apps/web-ui run generate:local-api-types`），必须排在 workspace install 之后、web build 之前——build 含类型检查，顺序反了就红；上游把 `ensure_pnpm_available` 放在 prepare、装 node 只在 copy，所以 bootstrap 与 assembly 各加一次"先装 node 再跑那两条"。
-- **不进仓的**：`probe_pnpm()`、`ensure_npm_available()`、`use_pnpm` 分支、`--legacy-peer-deps`、npm 版 assets / fingerprint 分叉全没，三份 `package-lock.json` 没有读者且被 `.gitignore` 挡住，`build_env_ios_bridge.py` 相对 baseline diff 归零；录屏自启开关整层归上游——`src/munk/cli.py`、`adapters/cli/serve_command.py`、`adapters/local_api/server.py` diff 归零，serve 无条件自启，`src/munk/config/*` 只剩 P2 那三个键。前端不改：找不到那颗时那句原文经 `_error_response` 进 503 的 `message`，`translateErrorCode` 原样回显。
-- **改了哪些文件**：`build_env_assets.py:29/:88/:139/:311`（+50/−3）、`build_env.py:402/426`（+26/−5）、bootstrap 与 assembly 各一次调用（后者 +4/0）、`services/recording/bridge_manager.py:128/:141/:346`（+46/−4）与 `runtime_distribution/__init__.py` 导出 `install_bundled_node_runtime` 两行。开发槽位不落库级常量，起桥用上游自己的 `resolve_runtime_layout().project_root` 现算 `dist/runtime-dev`（bootstrap 的 `DEFAULT_RUNTIME_ROOT` 是同一个位置，由它自己的 `ROOT_DIR` 拼）。
-- **怎么确认还在**：`verify_upstream_patches.py` 的 `check_uv_is_the_only_resolver()`（与 P12 同一函数）、`check_recording_bridge_command()`、`check_recording_bridge_autostart_is_gone()`。手量三条：`grep -rn --include='*.py' "def probe_pnpm\|def ensure_npm_available\|use_pnpm" src/` 零命中；`grep -rn --include='*.py' "autostart" src/munk` 零命中；`git diff v0.34.1 -- src/munk/runtime_distribution/build_env_ios_bridge.py` 为空。
-- **实跑**（0 token、不碰设备）：临时 runtime 里 `which pnpm` = `<scratch>/sidecars/node/bin/pnpm`（跑之前本机没有 pnpm）、版本 10.18.3 = 根 `packageManager`、包体在 `<node>/corepack/v1/pnpm/10.18.3` 而宿主 `~/.cache/node/corepack` 没动；同一次进程跑完整条 node 腿（install、快照翻 TS 类型、页面与两个 sidecar 重出、scrcpy 取件）。起桥那一发把 PATH 缩成 `/usr/bin:/bin:/usr/sbin:/sbin` → 命令首项是 bundled `pnpm`、`lsof` 显示 bundled node v24.4.1、`/healthz` 200、`shutdown()` 后 16900 空。**未实跑**：发布链的 store 软链重写、iOS 桥 `pnpm -r build`、Windows 侧（`pnpm.cmd` 只静态核对）、页面点「录制」那一发。
+**为什么改**：上游在自己的环境配置链路里会自己安装一份 bundle node，且使用 pnpm 作为 node 的依赖管理，但是它使用的pnpm 却是到 PATH 上找一个 pnpm，找不到就报错让操作者自己装。既然自己安装了 node，完全可以通过它去安装 pnpm，不依靠宿主机。
+
+**上游为什么自己下载 node**：为了让打包出去的东西能跑。发布形态里这颗 node 是随产物走的，起录屏桥、起 iOS 桥都直接用它，用户机器上不装 node 也行。
+
+**怎么改**：node 下载解压完之后，紧接着用它自己带的 npm 装一次 pnpm（下文的 `<node>` 就是这颗 node 解出来的那个目录）。npm 在这条链上只出现这一次，装依赖仍然只有 pnpm 一条腿。
+
+```bash
+<node>/bin/node <node>/lib/node_modules/npm/bin/npm-cli.js install --global \
+  --prefix <node> --cache <node>/npm-cache --registry https://registry.npmmirror.com \
+  --no-audit --no-fund --no-update-notifier pnpm@10.18.3
+```
+
+那三个参数各管一件事，而且必须写在命令里、不能靠默认：`--prefix` 决定装到哪，pnpm 因此落在 `<node>/bin/pnpm`（Windows 是 `<node>\pnpm.cmd`）；`--cache` 让下载缓存落在项目里，装完这个目录就删掉，不留进产物；`--registry` 决定去哪儿取，先 npmmirror、这一趟失败再换官方，和 node / PBS / adb 同一套次序。npm 的默认是 cache 写 `~/.npm`，而 prefix 和 registry 会被操作者自己的 `~/.npmrc` 改掉。后面那三个 `--no-` 去掉审计、fund、版本更新检查这三次请求，它们和装出来的东西无关。
+
+装完确认 `<node>/bin/pnpm` 真的在，再把 `<node>/bin` 放到本进程 PATH 的第一位。上游查 pnpm 只有 `build_env_assets.py:64` 那句 `shutil.which("pnpm")`，PATH 指对了它自己就命中项目内这一颗，它一个字不用改。
+
+pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"`，取上游发布 workflow `release.yml:152` 用的同一个数），没有开关也不读环境变量，并且不给它加检查：装依赖那两条命令都带 `--frozen-lockfile`，版本吃不下仓库这份 `lockfileVersion: '9.0'` 就会在装依赖那一步报错，不会悄悄换掉一棵 `node_modules`。
+
+还有一处顺序要修：上游是先检查 pnpm、后下载 node，检查那步依赖后面才装的东西，所以 bootstrap 和 assembly 各加一次调用，把下载 node 提到那两步之前。
+
+**改了哪些文件**：`build_env_assets.py:27/:90/:158/:328` +69/−3、`services/recording/bridge_manager.py:128/:141/:344/:378` +41/−4、`runtime_distribution/__init__.py` 两行导出 +2/0、`scripts/bootstrap_standalone_dev.py:147`、`scripts/runtime_release/assembly.py:363`（后两个文件里还有 P12 的改动）。
+
+**由哪个检查钉着**：`check_uv_is_the_only_resolver()`（与 P12 共用）、`check_recording_bridge_command()`、`check_recording_bridge_autostart_is_gone()`。
 
 ### 五、交付形态与测试入口
 

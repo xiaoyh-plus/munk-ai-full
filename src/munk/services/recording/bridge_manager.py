@@ -348,11 +348,6 @@ class RecordingBridgeManager:
             node_bin_dir = str(provisioned.node_bin.parent)
             # bundled 的 bin/pnpm 头一行是 `#!/usr/bin/env node`：不把这颗的 bin 顶到 PATH 前面，它和它拉起的 fastify 都会漂去宿主 node。
             env["PATH"] = f"{node_bin_dir}{os.pathsep}{env['PATH']}" if env.get("PATH") else node_bin_dir
-            corepack_home = provisioned.node_dir / "corepack"
-            if corepack_home.exists():
-                # 不带这个变量 corepack 会退回宿主 ~/.cache 并联网抓默认 registry。
-                env.setdefault("COREPACK_HOME", str(corepack_home))
-                env.setdefault("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
         env["PORT"] = str(port)
         env["HOST"] = self._host
         env["NODE_ENV"] = env.get("NODE_ENV", "development")

@@ -24,10 +24,12 @@ SCRCPY_SERVER_RELEASE_URL = (
 )
 NODE_RUNTIME_VERSION = "v24.4.1"
 NODE_RUNTIME_VERSION_MARKER_FILE = ".munk-node-runtime-version"
+PNPM_RUNTIME_VERSION = "10.18.3"
 # nodejs.org 与 npm registry 在部分网络里取不动或取得极慢；镜像只换 host 和 registry，
-# 版本继续由上游的钉版与 pnpm-lock 决定，官方源留在后面兜底。
+# 依赖版本仍由上游的钉版与 pnpm-lock 决定，官方源留在后面兜底。
 NODE_MIRROR_BASE_URL = "https://registry.npmmirror.com/-/binary/node"
 NPM_REGISTRY_MIRROR_URL = "https://registry.npmmirror.com"
+NPM_REGISTRY_OFFICIAL_URL = "https://registry.npmjs.org"
 
 
 @dataclass(frozen=True)
@@ -86,37 +88,54 @@ def resolve_node_distribution_archive(
 
 
 def activate_bundled_pnpm(*, node_dir: Path) -> None:
-    """把 pnpm 落到 bundled node 自己的 bin 里，并让本进程先用这颗 node。
+    """用这颗 node 自带的 npm 把 pnpm 装进它自己的 bin，并让本进程先用这颗 node。
 
-    corepack 是 node 官方发行里自带的，所以 pnpm 既不用操作者装、也不读机器上的 PATH；
-    上游那套 `shutil.which("pnpm")` 和 pnpm 起的子进程拿到的都是项目内这一颗。
-    镜像先、官方源兜，和 node / PBS / platform-tools 同一套次序。
+    npm 在这里只做一件事：装 pnpm。装依赖仍然只有 pnpm 一条腿，没有 npm 兜底分支。
+    `--prefix` / `--cache` / `--registry` 走命令行而不靠默认值：npm 的 cache 默认落在 `~/.npm`，
+    prefix 和 registry 会被操作者自己的 `~/.npmrc` 盖掉——三个默认都指回宿主机。
+    审计、fund、版本更新检查那三次额外请求与产物无关，一并关掉。
+    registry 镜像先、官方兜，和 node / PBS / platform-tools 同一套次序。
     """
-    node_bin = node_dir / "node.exe" if normalized_platform() == "windows" else node_dir / "bin" / "node"
-    corepack_script = node_dir / "lib" / "node_modules" / "corepack" / "dist" / "corepack.js"
-    if not node_bin.exists() or not corepack_script.exists():
-        raise RuntimeError(f"bundled node cannot provide pnpm: {node_bin} / {corepack_script}")
+    windows = normalized_platform() == "windows"
+    node_bin = node_dir / "node.exe" if windows else node_dir / "bin" / "node"
+    npm_root = node_dir / "node_modules" if windows else node_dir / "lib" / "node_modules"
+    npm_cli = npm_root / "npm" / "bin" / "npm-cli.js"
+    if not node_bin.exists() or not npm_cli.exists():
+        raise RuntimeError(f"bundled node cannot provide pnpm: {node_bin} / {npm_cli}")
+    pnpm_bin = node_bin.parent / ("pnpm.cmd" if windows else "pnpm")
     last_error: RuntimeError | None = None
-    for registry in (NPM_REGISTRY_MIRROR_URL, None):
+    for registry in (NPM_REGISTRY_MIRROR_URL, NPM_REGISTRY_OFFICIAL_URL):
         env = dict(os.environ)
-        env["COREPACK_HOME"] = str(node_dir / "corepack")
-        env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
-        env["PATH"] = os.pathsep.join([str(node_dir / "bin"), env.get("PATH", "")])
-        if registry:
-            env["COREPACK_NPM_REGISTRY"] = registry
-            env["NPM_CONFIG_REGISTRY"] = registry
+        env["PATH"] = os.pathsep.join([str(node_bin.parent), env.get("PATH", "")])
         try:
             run_command(
-                [str(node_bin), str(corepack_script), "enable", "pnpm", "--install-directory", str(node_dir / "bin")],
+                [
+                    str(node_bin),
+                    str(npm_cli),
+                    "install",
+                    "--global",
+                    f"--prefix={node_dir}",
+                    f"--cache={node_dir / 'npm-cache'}",
+                    f"--registry={registry}",
+                    "--no-audit",
+                    "--no-fund",
+                    "--no-update-notifier",
+                    f"pnpm@{PNPM_RUNTIME_VERSION}",
+                ],
                 cwd=node_dir,
                 env=env,
             )
         except RuntimeError as exc:
             last_error = exc
             continue
+        if not pnpm_bin.exists():
+            last_error = RuntimeError(f"npm installed pnpm but {pnpm_bin} is missing")
+            continue
+        # 下载缓存只是这一次装包的过场，链路里后面再没有 npm 参与，不留进产物树。
+        shutil.rmtree(node_dir / "npm-cache", ignore_errors=True)
         os.environ.update(env)
         return
-    raise RuntimeError(f"corepack failed to provide pnpm from {node_dir}: {last_error}")
+    raise RuntimeError(f"bundled node failed to provide pnpm from {node_dir}: {last_error}")
 
 
 def install_bundled_node_runtime(*, runtime_root: Path, download_dir: Path) -> None:

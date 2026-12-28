@@ -141,8 +141,8 @@ def main() -> int:
     selected_project_names = {project.name for project in selected_projects}
     recording_enabled = "recording" in section_names
     ios_bridge_enabled = host_target.platform == "macos" and "munk-device-ios-runtime" in selected_project_names
-    # pnpm 由这颗 bundled node 自带的 corepack 提供（见 activate_bundled_pnpm），装完会把 node
-    # 自己的 bin 挂进本进程 PATH，后面 shutil.which("pnpm") 才会命中项目内这一颗而不是机器的。
+    # pnpm 由这颗 bundled node 自带的 npm 装进它自己的 bin（见 activate_bundled_pnpm），
+    # 装完会把 node 自己的 bin 挂进本进程 PATH，后面 shutil.which("pnpm") 才会命中项目内这一颗而不是机器的。
     if recording_enabled or ios_bridge_enabled:
         install_bundled_node_runtime(runtime_root=runtime_root, download_dir=args.download_dir.resolve())
     runtime_recording_dependency_fingerprint = (

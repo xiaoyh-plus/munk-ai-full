@@ -358,7 +358,7 @@ def _build_release_assembly_context(
     review_enabled = "review" in section_names
     recording_enabled = "recording" in section_names
     runtime_root = target.runtime_root.resolve()
-    # pnpm 由这颗 bundled node 自带的 corepack 提供，录屏和 iOS 两条腿都靠它，所以要先装。
+    # pnpm 由这颗 bundled node 自带的 npm 装进它自己的 bin，录屏和 iOS 两条腿都靠它，所以要先装。
     if recording_enabled or ios_bridge_enabled:
         install_bundled_node_runtime(runtime_root=runtime_root, download_dir=args.download_dir.resolve())
     state_path = default_state_path(project_root=ROOT_DIR, kind="release", runtime_root=runtime_root)

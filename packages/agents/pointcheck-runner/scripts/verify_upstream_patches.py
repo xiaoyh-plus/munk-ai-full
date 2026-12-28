@@ -408,7 +408,7 @@ def check_recording_bridge_command() -> None:
     P13 之后 Node 侧只剩 pnpm，但 `_build_command` 还是上游那句"从起 serve 那个进程的 PATH 找
     node 和 pnpm"。本机实测宿主有 node（v22.23.5）却没有 pnpm，这条直接抛错——那正是自启开关
     当初被加上的原因。现在链路自己在 `dist/runtime-dev/sidecars/node` 放了钉住的 v24 和
-    corepack 的 pnpm，起桥就认这颗；argv 仍是上游那句，一字未改。这里用 stub 验命令形状，
+    npm 装进去的 pnpm，起桥就认这颗；argv 仍是上游那句，一字未改。这里用 stub 验命令形状，
     真起桥那一次记在 LOCAL_PATCHES.md 的 P13。
     """
     import tempfile
@@ -465,13 +465,14 @@ def check_recording_bridge_command() -> None:
               _raises(lambda: RecordingBridgeManager._build_command(stub(), port=17899),
                       bridge_hooks.RecordingBridgeError))
 
-        # 4) 子进程环境：bundled 的 bin 顶到 PATH 前面，corepack 的落点钉在项目内
+        # 4) 子进程环境：只把 bundled 的 bin 顶到 PATH 前面，其余交回上游
         start_src = inspect.getsource(RecordingBridgeManager._start_process)
         check("P13 起进程时把 bundled 的 bin 顶进子进程 PATH——shim 头行是 `#!/usr/bin/env node`",
               'env["PATH"]' in start_src and "node_bin_dir" in start_src,
               start_src.splitlines()[1:6])
-        check("P13 COREPACK_HOME 指项目内、corepack 不许自己联网问默认 registry",
-              "COREPACK_HOME" in start_src and "COREPACK_ENABLE_DOWNLOAD_PROMPT" in start_src)
+        check("P13 装完 pnpm 起桥不再需要任何包管理器自己的环境变量",
+              "COREPACK" not in start_src and "NPM_CONFIG" not in start_src,
+              start_src.splitlines()[1:9])
 
         # 5) distribution（打包发布）那条路一个字没动
         bridge_hooks.resolve_runtime_layout = lambda: types.SimpleNamespace(
@@ -921,7 +922,7 @@ def check_uv_is_the_only_resolver() -> None:
        `uv pip install --python … --no-deps -e` / `uv run --no-project --with build>=1.2.2` /
        `uv pip check --python`，Node 侧是 `pnpm install --frozen-lockfile` / `pnpm -r build`；
     ③ 链路上没有任何 `runtime python -m pip` 兜底 argv，也没有第二份钉；
-    ④ pnpm 不要求操作者装：它由 bundled node 自带的 corepack 落到那颗 node 的 bin 里，
+    ④ pnpm 不要求操作者装：它由 bundled node 自带的 npm 装进那颗 node 的 bin 里，
        所以三个入口脚本在用 pnpm 之前都得先把 node 装上。
     """
     from munk.runtime_distribution import (
@@ -951,17 +952,27 @@ def check_uv_is_the_only_resolver() -> None:
           'shutil.which("pnpm")' in pnpm_src and "missing 'pnpm' executable" in pnpm_src
           and "getenv" not in pnpm_src and "environ" not in pnpm_src)
     activate_src = module_source(build_env_assets, "activate_bundled_pnpm")
-    check("P13: pnpm 由 bundled node 自带的 corepack 装，落点就是那颗 node 自己的 bin",
-          '"enable", "pnpm"' in activate_src and "--install-directory" in activate_src
-          and 'str(node_dir / "bin")' in activate_src and '"corepack" / "dist" / "corepack.js"' in activate_src
-          # 三元括号歪过一次，"bin" / "node" 就成了两个字符串相除——串钉抓不到，实跑才炸（今天踩过）。
-          and 'node_dir / "node.exe" if normalized_platform() == "windows" else node_dir / "bin" / "node"' in activate_src)
-    check("P13: corepack 的家也在项目里（COREPACK_HOME 指进 node_dir），且装完把 PATH 交回本进程",
-          'env["COREPACK_HOME"] = str(node_dir / "corepack")' in activate_src
-          and "os.environ.update(env)" in activate_src)
-    check("P13: corepack 取 pnpm 也是镜像先、官方兜，和 node/PBS/adb 同一套次序",
-          "(NPM_REGISTRY_MIRROR_URL, None)" in activate_src
-          and "COREPACK_NPM_REGISTRY" in activate_src and "NPM_CONFIG_REGISTRY" in activate_src)
+    check("P13: pnpm 由 bundled node 自带的那颗 npm 装——npm-cli.js 取自 node 目录，不是 PATH 上的 npm",
+          '"install"' in activate_src and '"--global"' in activate_src
+          and 'npm_root / "npm" / "bin" / "npm-cli.js"' in activate_src
+          and 'node_dir / "node.exe" if windows else node_dir / "bin" / "node"' in activate_src)
+    check("P13: 装完认的就是那颗 node 自己的 bin，缺了不算成功；PATH 交回本进程",
+          'pnpm_bin = node_bin.parent / ("pnpm.cmd" if windows else "pnpm")' in activate_src
+          and "if not pnpm_bin.exists()" in activate_src and "os.environ.update(env)" in activate_src)
+    check("P13: prefix 与 cache 都指进 node_dir 而不靠 npm 默认（默认是 ~/.npm），registry 镜像先、官方兜",
+          'f"--prefix={node_dir}"' in activate_src
+          and 'f"--cache={node_dir / \'npm-cache\'}"' in activate_src
+          and "(NPM_REGISTRY_MIRROR_URL, NPM_REGISTRY_OFFICIAL_URL)" in activate_src
+          and 'f"--registry={registry}"' in activate_src)
+    check("P13: 装完把 npm 的下载缓存删掉——它不进产物树，漏了就是静默多 9M",
+          'shutil.rmtree(node_dir / "npm-cache", ignore_errors=True)' in activate_src)
+    check("P13: 链路里不再有 corepack——装 pnpm 这件事 src/ 全程不提它",
+          src_mentions("corepack") == [] and src_mentions("COREPACK") == [],
+          src_mentions("corepack") + src_mentions("COREPACK"))
+    check("P13: 版本写死在源码常量里，不读环境变量也不留开关",
+          'f"pnpm@{PNPM_RUNTIME_VERSION}"' in activate_src
+          and 'PNPM_RUNTIME_VERSION = "10.18.3"' in source("src/munk/runtime_distribution/build_env_assets.py")
+          and "getenv" not in activate_src and "environ.get" not in activate_src)
     check("P13: 装 bundled node 的末尾就激活 pnpm（装 node 这一步顺带把包管理器备好）",
           "activate_bundled_pnpm(node_dir=" in module_source(build_env_assets, "install_bundled_node_runtime"))
 
