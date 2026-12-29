@@ -184,6 +184,8 @@ uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstr
 
 **发布链（12-28 实跑）**：`scripts/assemble_standalone_runtime.py` 在 mac 上 `--skip-sign --skip-notarize` 跑通，产出的 `dist/runtime-release` 树自包含（Python、node 编译前的界面 `dist`、`sidecars/android-adb`、模型都在树内），用树里的 `bin/munk` 起 `serve` 后界面、`/healthz`、三条 pointcheck 路由与设备列表都在。
 
+**前端套件（12-29 现跑）**：`pnpm --dir apps/web-ui run test` 是 45 个文件 177 发，`type-check` 通过；设备页那发 5 条全过。既有失败两发在 `PlanDetailPage.spec.ts`（提交用例时多带一个 `setup: []`）与运行详情的 judge 标签——那两块源码与 `HEAD` 逐字相同，前端套件也不在这两道闸里。
+
 **未验**：`order_for_reuse` 的分组逻辑有单测（`tests/test_runner.py`），**接屏在真机上未验，而且整表跑法里不生效**（每条子操作各自起设备会话，12-18 那发确实每行都从复位开始）；
 换 App / 换 ROM 后文字定位是否够用；可逆写行的还原语义（分类定过，代码没有）；需要打字的行（009，缺真机那一发）；
 `tool_budget: 2` 下复杂行能否靠补读屏翻案；**页面「一句话生成」的真模型那一发**（路由与弹窗已在脚本通道点通，真通道下的表质量与用量未验——要花额度，由你点）；

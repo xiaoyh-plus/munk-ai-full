@@ -26,6 +26,7 @@ class DeviceDiscoveryFailureData(BaseModel):
 class DeviceListData(BaseModel):
     items: list[DeviceDescriptorData] = Field(default_factory=list)
     discovery_failures: list[DeviceDiscoveryFailureData] = Field(default_factory=list)
+    platforms: list[str] = Field(default_factory=list)
 
 
 class DeviceStateData(BaseModel):

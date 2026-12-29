@@ -27,16 +27,20 @@ const devicesState = ref([
 ])
 
 const discoveryFailures = ref<Array<{ runtime: string, message: string }>>([])
+const platformsState = ref(['android', 'ios', 'web'])
 
 vi.mock('../queries/useDeviceDiscoveryQuery', () => ({
   useDeviceDiscoveryQuery: (platform: { value: string }) => ({
     data: computed(() => ({
       devices: devicesState.value.filter((item) => platform.value === 'all' || item.platform === platform.value),
       failures: discoveryFailures.value,
+      platforms: platformsState.value,
     })),
     isFetching: ref(false),
     error: ref(null),
-    refetch: async () => ({ data: { devices: devicesState.value, failures: discoveryFailures.value } }),
+    refetch: async () => ({
+      data: { devices: devicesState.value, failures: discoveryFailures.value, platforms: platformsState.value },
+    }),
   }),
 }))
 
@@ -44,6 +48,7 @@ describe('DevicesPage', () => {
   beforeEach(() => {
     setLocale('en-US')
     discoveryFailures.value = []
+    platformsState.value = ['android', 'ios', 'web']
     devicesState.value = [
       {
         platform: 'ios',
@@ -84,6 +89,54 @@ describe('DevicesPage', () => {
 
     expect(wrapper.text()).toContain('iPhone 16')
     expect(wrapper.text()).not.toContain('Pixel')
+  })
+
+  it('drops filter entries for platforms this install cannot drive', async () => {
+    platformsState.value = ['android', 'ios']
+
+    const wrapper = mount(DevicesPage, {
+      global: {
+        plugins: [i18n],
+        stubs: ['RouterLink'],
+      },
+    })
+
+    await flushPromises()
+
+    const labels = wrapper.findAll('button').map((button) => button.text())
+    expect(labels).toContain('All')
+    expect(labels).toContain('Android')
+    expect(labels).toContain('iOS')
+    expect(labels).not.toContain('Web')
+  })
+
+  it('hides the platform filter entirely when one platform is installed', async () => {
+    platformsState.value = ['android']
+    devicesState.value = [
+      {
+        platform: 'android',
+        device_ref: '1180245619',
+        display_name: 'PAX A920',
+        kind: 'real_device',
+        availability: 'available',
+        is_booted: true,
+        raw: { model: 'A920' },
+      },
+    ]
+
+    const wrapper = mount(DevicesPage, {
+      global: {
+        plugins: [i18n],
+        stubs: ['RouterLink'],
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('PAX A920')
+    const labels = wrapper.findAll('button').map((button) => button.text())
+    expect(labels).not.toContain('All')
+    expect(labels).not.toContain('Android')
   })
 
   it('renders empty state when filtered result is empty', async () => {

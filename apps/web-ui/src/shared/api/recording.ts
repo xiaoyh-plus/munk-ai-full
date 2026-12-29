@@ -300,6 +300,7 @@ export interface DeviceDiscoveryFailure {
 export interface DeviceDiscoveryResult {
   devices: DeviceDescriptor[]
   failures: DeviceDiscoveryFailure[]
+  platforms: string[]
 }
 
 /**
@@ -311,6 +312,7 @@ export async function listDeviceDiscovery(platform?: string): Promise<DeviceDisc
     data: {
       items?: Array<Partial<DeviceDescriptor>>
       discovery_failures?: Array<Partial<DeviceDiscoveryFailure>>
+      platforms?: string[]
     }
   }>(
     client.GET('/v1/devices' as never, {
@@ -324,7 +326,8 @@ export async function listDeviceDiscovery(platform?: string): Promise<DeviceDisc
   return {
     devices: (data.items ?? []).map(normalizeDeviceDescriptor),
     failures: (data.discovery_failures ?? [])
-      .filter((failure): failure is DeviceDiscoveryFailure => Boolean(failure.runtime) && Boolean(failure.message))
+      .filter((failure): failure is DeviceDiscoveryFailure => Boolean(failure.runtime) && Boolean(failure.message)),
+    platforms: data.platforms ?? []
   }
 }
 

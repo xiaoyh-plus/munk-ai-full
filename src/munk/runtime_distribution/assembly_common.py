@@ -377,7 +377,8 @@ def prepare_ui_runtime_assets(
         and previous_state.get("recording_web_fingerprint") != recording_web_fingerprint_value
     )
     source_paths = resolve_recording_source_asset_paths(project_root=project_root)
-    if force or web_changed or previous_state is None or not source_paths.recording_web_dist.exists():
+    built = force or web_changed or previous_state is None or not source_paths.recording_web_dist.exists()
+    if built:
         prepare_ui_source_assets(
             project_root=project_root,
             force=force,
@@ -385,6 +386,6 @@ def prepare_ui_runtime_assets(
             cwd=cwd or project_root,
         )
     ui_dir = resolve_recording_runtime_asset_paths(runtime_root=runtime_root).recording_ui_dir
-    if force or needs_runtime_refresh or previous_state is None or not (ui_dir / "index.html").exists():
+    if built or force or needs_runtime_refresh or previous_state is None or not (ui_dir / "index.html").exists():
         return copy_ui_runtime_assets(project_root=project_root, runtime_root=runtime_root)
     return ui_runtime_asset_relpaths(runtime_root=runtime_root)

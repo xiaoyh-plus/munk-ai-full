@@ -4752,6 +4752,13 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "platforms": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Platforms",
+            "type": "array"
           }
         },
         "title": "DeviceListData",

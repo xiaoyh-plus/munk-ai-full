@@ -21,13 +21,26 @@ _logger = logging.getLogger(__name__)
 
 
 def list_devices_payload(platform: str | None = None) -> DeviceListData:
+    platforms = installed_platforms()
     if platform is None:
         items, failures = discover_devices()
         return DeviceListData(
             items=[build_device_payload(item) for item in items],
             discovery_failures=failures,
+            platforms=platforms,
         )
-    return DeviceListData(items=[build_device_payload(item) for item in list_discovered_devices(platform)])
+    return DeviceListData(
+        items=[build_device_payload(item) for item in list_discovered_devices(platform)],
+        platforms=platforms,
+    )
+
+
+def installed_platforms() -> list[str]:
+    """The platforms this install can drive — a device runtime that isn't installed has no entry point."""
+    platforms: set[str] = set()
+    for factory in list_device_runtime_factories().values():
+        platforms.update(factory.supported_platforms)
+    return sorted(platforms)
 
 
 def list_discovered_devices(platform: str | None = None) -> list[DeviceDescriptor]:

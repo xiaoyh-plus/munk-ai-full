@@ -36,6 +36,8 @@ uv run --project . python scripts/bootstrap_standalone_dev.py
 
 **慢的是第 2、3、4、6、8 步要下的东西**（PBS python、node、两份模型、钉版 platform-tools），是网速不是卡住。重跑按指纹增量，`--force` 从头来（保留 `dist/runtime-dev`、下载目录与那份版本配置）。
 
+**重跑只做加法**：`install_workspace_editables` 只 install 不卸载，所以清单里摘掉的包会留在已经建好的树里——P17 摘掉的两颗设备 runtime 就是这样，`dist/runtime-dev` 与根 `.venv` 里它们仍注册着 entry point，设备页因此还看得见 iOS。要清就显式卸（`uv pip uninstall --python dist/runtime-dev/python/bin/python3 munk-device-ios-runtime munk-device-web-runtime`，根 `.venv` 同理）或删树重建；新建的机器不会有这一层。
+
 **改过任何 `pyproject.toml`** 先跑 `uv run --project . python scripts/update_uv_locks.py`：bootstrap 里 `uv lock --check` 是硬门禁，lock 不一致这个环境就建不下去。
 
 **改过后端的路由或响应字段** 才需要重出契约：`pnpm -w run generate:contracts`（上游自己那两条，根 `package.json:12`），对照跑 `pnpm -w run check:contracts`。跑之前确认根环境看得见本包——它在根 `pyproject.toml` 的 `[dependency-groups] dev` 里（P12③），缺了这条命令会**静默**刷出少 3 条路由的快照。链路不替人跑它，`v0.34.1` 也是如此。

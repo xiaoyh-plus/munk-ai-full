@@ -2,7 +2,7 @@
 
 这份文件只登记**现在还生效**的上游改动：改之前用户看到什么、改完变成什么、代码落在哪、换基线时怎么确认它还在。被撤掉的写法不进这份文件——git log 是它们的记录处。
 
-编号是条目的 id，**发出去不回收**：现存 13 条，下一个可用号是 **P18**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
+编号是条目的 id，**发出去不回收**：现存 14 条，下一个可用号是 **P19**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
 
 ## 基线
 
@@ -15,13 +15,13 @@
 
 所以本文与代码里的路径一律**不带** `munk-test/` 前缀。明确决定：**不跟踪上游、不考虑版本升级**，代价就是本文件必须完整。取仓库时**别用 `--depth 1`**（浅克隆推不到 GitHub，见 `packages/agents/pointcheck-runner/ENVIRONMENT.md`）。
 
-## 改动面（2026-12-28 现量）
+## 改动面（2026-12-29 现量）
 
 | 类别 | 数量 |
 |---|---|
-| 改上游**已有**文件（手写） | 52 个，+1292 / −257（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组与 P17 摘掉的两颗设备 runtime 也在这个文件） |
+| 改上游**已有**文件（手写） | 52 个，+1375 / −265（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组与 P17 摘掉的两颗设备 runtime 也在这个文件） |
 | 在上游目录里**新增**文件 | 5 个，全在 `apps/web-ui/`（`uiProfile.ts`、`useDeviceDiscoveryQuery.ts`、两条 mutation、一条 spec） |
-| 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +625/−58、`src/shared/contracts/generated/local-api.ts` +436/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
+| 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +632/−58、`src/shared/contracts/generated/local-api.ts` +438/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
 | 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个 |
 | 删掉上游文件 | 0 |
 
@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 193 PASS / 10 INFO / 0 failure（12-28 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 202 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -101,7 +101,7 @@ uv run --project . --extra test python -m pytest packages/agents/pointcheck-runn
 - **改了哪些文件**：judge 侧 `packages/agents/judge-agent-runtime-local/src/munk_judge_local/tool_models.py:22`（`DEFAULT_JUDGE_TOOL_BUDGET = 2`，并作 `JudgeRunDeps.tool_budget` 默认值）、`agent.py:66/85`、`service.py:29`（`_resolve_judge_tool_budget()`）；post_run 侧 `src/munk/services/running/post_run_child_operations.py:26`、`operation_service.py:63/255`；配置字段 `src/munk/config/schema.py:45`（`AgentModelConfig.tool_budget: int | None`）与 `:62`（`PostRunChildOperationsConfig{knowledge_post_action=True, optimize_case=True}`）、`resolve.py:201`（`resolve_post_run_child_config`）。重打时那个 budget helper 必须放在 `class JudgeRuntimeService` **之前**——插进类体里 `judge()` 就成了嵌套函数，真机报 `object has no attribute 'judge'`，只看 diff 看不出来。
 - **怎么确认还在**：`verify_upstream_patches.py` 的 `check_judge_tool_budget()` 与 `check_post_run_child_switches()`（后者 7 条）。手量两条：`grep -rn "DEFAULT_JUDGE_TOOL_BUDGET" packages/agents/judge-agent-runtime-local`；`grep -n "resolve_post_run_child_config" src/munk/services/running/post_run_child_operations.py`。上游若自己加了开关，换官方键名并撤掉我们那几处（含两处 `resolved_config=` 传参）。
 
-### 三、设备页：少一个平台要说出来
+### 三、设备页：平台这一栏按装了什么说话
 
 #### P3　一个平台没装好时，设备页不再整片空白
 
@@ -112,6 +112,14 @@ uv run --project . --extra test python -m pytest packages/agents/pointcheck-runn
 - queryKey 走 `['devices','discovery',platform]`，与 `useDevicesQuery` 的 `['devices','list',platform]` 分开，避免两种数据形状撞同一个缓存键；其余 8 处调用方不动。
 - **判据**：`grep -n "def discover_devices" src/munk/adapters/shared/device_queries.py`、`grep -n "discovery_failures" apps/web-ui/src/shared/api/recording.ts`；新基线上还要确认失败平台是"被吞"还是"被报告"。
 - 未做：其它页面的下拉仍不解释"为什么少了一个平台"。
+
+#### P18　那排平台 tab 按"装了哪几颗设备 runtime"渲染，只剩一档就整栏不出现
+
+- **为什么**：P17 把 iOS / Web 两颗设备 runtime 请出交付形态后，`/v1/devices` 的 items 里确实只剩 android，可那排 tab 是前端写死的四项（`all / android / ios / web`）——产物上仍点得出 iOS、Web 两栏空列表；只剩 android 时"全部"和"Android"两个按钮指向同一份列表。
+- **改完**：`DeviceListData` 多一个 `platforms` 字段，值来自 `list_device_runtime_factories()` 各 factory 的 `supported_platforms`，也就是 entry point 组 `munk.device.runtimes` 注册了什么——**平台集合只有一处来源，前端不再抄一份常量**。前端按它渲染 tab，平台数 ≤ 1 时整栏不渲染，`selectedPlatform` 停在 `all` 就是全列。装了但这一轮探测失败的平台仍占一档，配合 P3 那张失败卡说清"它在、只是没列出设备"。
+- **落点**：后端 `src/munk/adapters/shared/payload_models_device.py:29`（字段）、`device_queries.py:38-43`（新函数 `installed_platforms()`）与 `:23-35`（两条 return 都填）；`/v1/devices` 的 `response_model=SuccessResponse[DeviceListData]` 自动把它带出，两份契约快照因此各多 7 / 2 行。前端 `apps/web-ui/src/shared/api/recording.ts:303/315/330`（`DeviceDiscoveryResult.platforms`、响应形状、`data.platforms ?? []`）、`features/devices/pages/DevicesPage.vue:64-70`（`platformOptions` 改成读 payload 的 computed，`platformLabels` 留着做名字映射）与 `:125` 的 `v-if`。
+- **不动**：卡片上那行 `android / real_device` 是设备属性，不是筛选器；`apps/web-ui/src/features/apps/form.ts:3` 的 `AppPlatform = 'android' | 'ios' | 'web'` 是用例建模的取值域，与"这台机器驱动得了哪几颗"是两件事；i18n 的 `devices.filters.ios/web` 两条仍被 `platformLabels` 引用。
+- **判据**：`verify_upstream_patches.py::check_device_platform_filter()`——拿桩工厂真跑 `list_devices_payload()` 两条路径（带与不带 platform），认 `payload.platforms == ["android"]`；再钉后端函数里没有平台字面量、前端两处写死项已删、`installed.length <= 1` 与 `v-if` 在位、两份快照带得上 `platforms`。P3 那两个桩工厂因此补了 `supported_platforms`（协议本来就有，缺了 `installed_platforms()` 会在自检里打穿）。`__tests__/DevicesPage.spec.ts` 从 3 发到 5 发：新增"只装两档时栏里没有第三档"与"只剩一档时整栏消失"。
 
 ### 四、装环境不赌宿主机上装了什么
 
@@ -172,7 +180,7 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 
 - **包清单**（`registry.py`）：`munk-recording-agent-api` 从 recording feature 挪进 core——主包 12 个文件模块级 import `munk.recording`，少它 `munk serve` 在 import 阶段就起不来；`recording` feature 因此只剩 `munk-recording-agent-runtime-local` 那颗。两颗设备 runtime 离开 core，各自包成一个 feature（`ios` / `web`，`config_section="device"` 与 `ios_runtime_path` / `web_runtime_path` 两个键沿用上游自己的命名）。
 - **根 `pyproject.toml`**：那两颗的依赖行与 `[tool.uv.sources]` 行各删两条，`uv.lock` 跟着重解。
-- **前端那一腿**（`build_env_assets.py`）：新增 `prepare_ui_source_assets` / `copy_ui_runtime_assets` / `ui_runtime_asset_relpaths` 与 `_build_ui_dist`，`prepare_recording_source_assets` 和 `copy_recording_runtime_assets` 改成调它们，前端仍只有一处实现、不留第二份 copytree。`assembly_common.py` 新增 `prepare_ui_runtime_assets()`：node 只进 `node_build_root`，界面目录进 `runtime_root`。两个入口脚本在录制关闭时各补一次调用——发布链指 `DEFAULT_UI_NODE_BUILD_ROOT`（`dist/runtime-dev`，编译用的 node 因此不进产物树），开发链指 dev 树自己。
+- **前端那一腿**（`build_env_assets.py`）：新增 `prepare_ui_source_assets` / `copy_ui_runtime_assets` / `ui_runtime_asset_relpaths` 与 `_build_ui_dist`，`prepare_recording_source_assets` 和 `copy_recording_runtime_assets` 改成调它们，前端仍只有一处实现、不留第二份 copytree。`assembly_common.py` 新增 `prepare_ui_runtime_assets()`：node 只进 `node_build_root`，界面目录进 `runtime_root`，且**拷贝的条件跟编译的条件同源**——重编过就一定拷进树，否则运行时指纹没变的那一轮会把旧界面留在树里。两个入口脚本在录制关闭时各补一次调用——发布链指 `DEFAULT_UI_NODE_BUILD_ROOT`（`dist/runtime-dev`，编译用的 node 因此不进产物树），开发链指 dev 树自己。
 - **manifest**：web 指纹改成无条件计算，`_write_release_manifest_for_target` 多收一份 `ui_assets`，界面 relpath 取 `(recording_assets if recording_assets is not None else ui_assets)["recording_ui_relpath"]`。键名 `recording_ui_relpath` / `recording_web_dist` 与环境变量 `RECORDING_WEB_DIR` 都不改——它们被前端的构建脚本和 serve 的读路径一起指着，改名是另一件事。
 - **起服务**（`app.py:75`）：`create_local_api_app` 的 `start_recording_bridge` 默认从 `True` 改 `False`。lifespan 启动期走 `context.get_recording_service().bridge_manager`，那颗 service 构造时 `resolve_recording_runtime()` 找不到 entry point 就抛 `RecordingRuntimeUnavailableError`，uvicorn 报 `Application startup failed` 整个进程退出——不是"录制用不了"，是服务根本起不来。
 

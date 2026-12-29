@@ -55,18 +55,22 @@ const errorMessage = computed(() => {
   return String(error)
 })
 
-const platformOptions = computed(() => [
-  { value: 'all', label: t('devices.filters.all') },
-  { value: 'android', label: t('devices.filters.android') },
-  { value: 'ios', label: t('devices.filters.ios') },
-  { value: 'web', label: t('devices.filters.web') },
-])
-
 const platformLabels: Record<string, string> = {
   android: t('devices.filters.android'),
   ios: t('devices.filters.ios'),
   web: t('devices.filters.web'),
 }
+
+const platformOptions = computed(() => {
+  const installed = devicesQuery.data.value?.platforms ?? []
+  if (installed.length <= 1) {
+    return []
+  }
+  return [
+    { value: 'all', label: t('devices.filters.all') },
+    ...installed.map((platform) => ({ value: platform, label: platformLabels[platform] ?? platform })),
+  ]
+})
 
 const discoveryFailures = computed<DeviceDiscoveryFailure[]>(() => devicesQuery.data.value?.failures ?? [])
 
@@ -118,7 +122,7 @@ function capabilitySummary(device: DeviceDescriptor): string {
     <AppCard>
       <div class="app-toolbar">
         <div class="flex flex-wrap items-center gap-2">
-          <div class="flex flex-wrap gap-2">
+          <div v-if="platformOptions.length > 0" class="flex flex-wrap gap-2">
             <button
               v-for="option in platformOptions"
               :key="option.value"

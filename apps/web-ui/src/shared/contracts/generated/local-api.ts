@@ -2857,6 +2857,8 @@ export interface components {
             discovery_failures?: components["schemas"]["DeviceDiscoveryFailureData"][];
             /** Items */
             items?: components["schemas"]["DeviceDescriptorData"][];
+            /** Platforms */
+            platforms?: string[];
         };
         /** DeviceStateData */
         DeviceStateData: {

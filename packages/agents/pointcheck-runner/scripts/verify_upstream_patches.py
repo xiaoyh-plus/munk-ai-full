@@ -182,10 +182,14 @@ def check_device_discovery_isolation() -> None:
     from munk.device import DeviceDescriptor
 
     class BrokenFactory:
+        supported_platforms = ("ios",)
+
         def list_device_descriptors(self) -> list[DeviceDescriptor]:
             raise RuntimeError("ios device bridge build output missing")
 
     class WorkingFactory:
+        supported_platforms = ("android",)
+
         def list_device_descriptors(self) -> list[DeviceDescriptor]:
             return [DeviceDescriptor(platform="android", device_ref="emulator-5554",
                                      display_name="Pixel", kind="emulator")]
@@ -214,6 +218,54 @@ def check_device_discovery_isolation() -> None:
 
     check("P3 discovery: the failure list is part of the serialised response",
           "discovery_failures" in DeviceListData().model_dump(mode="json"))
+
+
+def check_device_platform_filter() -> None:
+    """P18：设备页那排平台栏按"装了哪几颗设备 runtime"渲染，只剩一个平台时整栏不出现。
+
+    平台集合只有一个来源——entry point 组 `munk.device.runtimes` 注册了什么，所以这里既问后端怎么算，
+    也问前端有没有又把 `android / ios / web` 抄成第二份常量。
+    """
+    import munk.adapters.shared.device_queries as device_queries
+    from munk.adapters.shared.payload_models import DeviceListData
+
+    class AndroidOnlyFactory:
+        supported_platforms = ("android",)
+
+        def list_device_descriptors(self) -> list[object]:
+            return []
+
+    original = device_queries.list_device_runtime_factories
+    device_queries.list_device_runtime_factories = lambda: {"android": AndroidOnlyFactory()}
+    try:
+        payload = device_queries.list_devices_payload(None)
+        explicit = device_queries.list_devices_payload("android")
+    finally:
+        device_queries.list_device_runtime_factories = original
+
+    check("P18: 平台集合来自设备 runtime 的注册表，不带 platform 参数时也在",
+          payload.platforms == ["android"], f"platforms={payload.platforms}")
+    check("P18: 显式带 platform 的那条路径同样带出集合（前端切栏时打的就是它）",
+          explicit.platforms == ["android"], f"platforms={explicit.platforms}")
+    check("P18: 它是响应模型上的字段，`/v1/devices` 的 response_model 自动带出",
+          "platforms" in DeviceListData().model_dump(mode="json")
+          and "SuccessResponse[DeviceListData]" in source("src/munk/adapters/local_api/device_routes.py"))
+    installed_src = module_source(device_queries, "installed_platforms")
+    check("P18: 后端不自带一份平台常量——值只从 factory 的 supported_platforms 来",
+          "list_device_runtime_factories()" in installed_src and "supported_platforms" in installed_src
+          and not any(literal in installed_src for literal in ('"android"', '"ios"', '"web"')))
+    page = source("apps/web-ui/src/features/devices/pages/DevicesPage.vue")
+    check("P18: 前端那排 tab 由 payload 渲染，写死的 ios / web 两项没了",
+          "devicesQuery.data.value?.platforms ?? []" in page
+          and "{ value: 'ios', label:" not in page and "{ value: 'web', label:" not in page)
+    check("P18: 平台数 ≤ 1 时整栏不渲染，selectedPlatform 留在 all 就是全列",
+          "if (installed.length <= 1)" in page and 'v-if="platformOptions.length > 0"' in page)
+    api = source("apps/web-ui/src/shared/api/recording.ts")
+    check("P18: 前端读字段本身，缺省成空列表而不是自己补一份平台表",
+          "platforms: string[]" in api and "platforms: data.platforms ?? []" in api)
+    for relpath in ("apps/web-ui/openapi/local-api.json",
+                    "apps/web-ui/src/shared/contracts/generated/local-api.ts"):
+        check(f"P18: 契约快照刷进了 platforms——{relpath}", "platforms" in source(relpath))
 
 
 def check_runner_runtime_selection() -> None:
@@ -1381,6 +1433,7 @@ def main() -> int:
     check_judge_tool_budget()
     check_plan_run_progress()
     check_device_discovery_isolation()
+    check_device_platform_filter()
     check_runner_runtime_selection()
     check_post_run_child_switches()
     check_child_operation_home()
