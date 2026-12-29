@@ -23,6 +23,7 @@ import { LocalApiClientError } from '@/shared/api/client'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppEmptyState from '@/shared/components/AppEmptyState.vue'
 import { translateErrorCode } from '@/shared/i18n/errorMessages'
+import { isEntryPointShown } from '@/shared/lib/uiProfile'
 import UiButton from '@/shared/ui/UiButton.vue'
 import UiField from '@/shared/ui/UiField.vue'
 import UiInput from '@/shared/ui/UiInput.vue'
@@ -50,6 +51,7 @@ const roleLabels = computed<Record<RoleName, string>>(() => ({
 
 const isBusy = computed(() => settingsConfigQuery.isFetching.value || settingsConfigMutation.isPending.value)
 const loadErrorMessage = computed(() => translateUnknownError(settingsConfigQuery.error.value))
+const showIosBridgeSection = isEntryPointShown('ios-bridge')
 
 const saveDisabled = computed(() => {
   if (isBusy.value) {
@@ -84,7 +86,8 @@ function activeSectionMissingRequiredFields(): boolean {
     return true
   }
   if (
-    form.ios_bridge.sudo_enabled
+    showIosBridgeSection
+    && form.ios_bridge.sudo_enabled
     && !form.ios_bridge.sudo_password.trim()
     && !form.ios_bridge.sudo_password_configured
   ) {
@@ -238,7 +241,7 @@ function isActiveProvider(kind: ProviderKind): boolean {
         </div>
       </section>
 
-      <section class="grid gap-3">
+      <section v-if="showIosBridgeSection" class="grid gap-3">
         <div class="grid gap-1">
           <h2 class="text-lg font-semibold text-text-primary">{{ t('settings.sections.iosBridge') }}</h2>
           <p class="text-sm text-text-secondary">{{ t('settings.sections.iosBridgeDescription') }}</p>

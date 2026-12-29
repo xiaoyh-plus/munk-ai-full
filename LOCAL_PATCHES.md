@@ -19,7 +19,7 @@
 
 | 类别 | 数量 |
 |---|---|
-| 改上游**已有**文件（手写） | 53 个，+1477 / −276（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组、P17 摘掉的两颗设备 runtime、P20 预置数据那一步都落在同一批文件里） |
+| 改上游**已有**文件（手写） | 55 个，+1486 / −282（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组、P17 摘掉的两颗设备 runtime、P20 预置数据那一步、P6 藏设置页 iOS 桥那一栏都落在同一批文件里） |
 | 在上游目录里**新增**文件 | 5 个，全在 `apps/web-ui/`（`uiProfile.ts`、`useDeviceDiscoveryQuery.ts`、两条 mutation、一条 spec） |
 | 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +632/−58、`src/shared/contracts/generated/local-api.ts` +438/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
 | 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个、预置数据 `seed/` 3 份（在 `src` 外面，不进 wheel） |
@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 222 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 225 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -179,13 +179,14 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 
 #### P6　菜单收敛：写死在源码里，不用构建开关
 
-- **现象**：交付给人看的应该是点检这一套，而上游默认菜单里定时任务、录屏、云、AI 建案全在。
-- **改完**：`uiProfile.ts` 里一个隐藏集合 + `isEntryPointShown()`，接四个消费点。**写死而不是构建开关**：构建期开关的效果只有在每台机器每次构建都记得带那个变量时才存在——同一份仓、同一个 commit，不带 env 重建出来就是上游全量菜单，操作者只会理解成"这个改动没生效"。写死之后"clone → build → 起服务"就是交付形态，没有第二步真相。
+- **现象**：交付给人看的应该是点检这一套，而上游默认菜单里定时任务、录屏、云、AI 建案全在，设置页里还有一栏 iOS 桥的 sudo 启动。
+- **改完**：`uiProfile.ts` 里一个隐藏集合 + `isEntryPointShown()`，接五个消费点。**写死而不是构建开关**：构建期开关的效果只有在每台机器每次构建都记得带那个变量时才存在——同一份仓、同一个 commit，不带 env 重建出来就是上游全量菜单，操作者只会理解成"这个改动没生效"。写死之后"clone → build → 起服务"就是交付形态，没有第二步真相。
 - **影响面**：只藏入口，路由与页面都在（直连 `/recording` 仍渲染工作台）；已落库的 schedule 照旧被后端执行；`RunPlansPage.vue:204` 那个「Enable schedule」复选框**没藏**（同页三条用例依赖它），所以勾上仍能建出侧边栏看不见的 schedule；顶部下拉标题仍是 `tests.createTitle`，展开后只剩「导入」。
 - **代价**：`app/__tests__/AppShell.spec.ts` 三条 + `features/home/__tests__/HomePage.spec.ts` 两条原来钉的是"录屏/定时/新建入口在"，现在极性被翻——它们钉的是**交付形态**。恢复全量菜单**只有一个办法**：改那个集合 + 翻回断言。
 - **`apps` 不在隐藏集**：App 登记是点检那条导入链的前置——`table_import_api` 要非空 `app_id`（`packages/agents/pointcheck-runner/src/pointcheck/table_import_api.py:58`），`ImportPlanDialog.vue:30/74` 在零 App 时把导入按钮禁用。所以界面里必须留一条建 App 的路。
-- **落点**：新文件 `apps/web-ui/src/shared/lib/uiProfile.ts:4`（`POINTCHECK_HIDDEN_ENTRIES = ['schedules','recording','cloud','ai-plan-creation']`）；`app/shell/navigation.ts:36`（侧边栏本来就 100% 由路由表的 `meta.sidebar` 派生，所以 `routes.ts` 一字未动，隐藏靠 feature 名而不是路由标志）、`features/home/pages/HomePage.vue:166/175`、`features/devices/pages/DevicesPage.vue:190`、`features/tests/components/TestsShellActions.vue:40`。放 `shared/lib` 是因为 `features/*` 不能反向依赖 `app/*`。
-- **判据**：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；页面这块的判据在 `verify_upstream_patches.py::check_ui_entry_profile_is_hardcoded()`（14 条，含"`apps` 不在隐藏集"），不在文档。
+- **落点**：新文件 `apps/web-ui/src/shared/lib/uiProfile.ts:3`（`POINTCHECK_HIDDEN_ENTRIES = ['schedules','recording','cloud','ai-plan-creation','ios-bridge']`）；`app/shell/navigation.ts:36`（侧边栏本来就 100% 由路由表的 `meta.sidebar` 派生，所以 `routes.ts` 一字未动，隐藏靠 feature 名而不是路由标志）、`features/home/pages/HomePage.vue:166/175`、`features/devices/pages/DevicesPage.vue:190`、`features/tests/components/TestsShellActions.vue:40`、`features/settings/pages/SettingsPage.vue:244`（iOS 桥那一栏 `v-if`）与 `:89`（同一颗 `showIosBridgeSection` 罩住必填校验）。放 `shared/lib` 是因为 `features/*` 不能反向依赖 `app/*`。
+- **`ios-bridge` 这一项是 12-29 补的**：`ios_bridge.sudo_enabled` 全仓只有一个读者——`src/munk/services/ios/ios_device_bridge_manager.py:312` 那颗 sidecar 的启动参数，而 P17 之后交付形态不装 `munk-device-ios-runtime`，那颗 manager 没人构造。**藏的是栏，不是数据**：表单值仍由 `GET /v1/settings/config` 填、仍原样进 `PUT` 的 `ios_bridge`，所以装过 iOS 那几颗包的机器不会因为看不见这一栏就被清空。必填校验必须跟着这颗开关走，否则 `sudo_enabled=true` 而密码未配的存量配置会让保存按钮灰在一个看不见的框上。
+- **判据**：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；页面这块的判据在 `verify_upstream_patches.py::check_ui_entry_profile_is_hardcoded()`（17 条，含"`apps` 不在隐藏集"、五个消费点、`SettingsPage.spec.ts` 里「iOS Bridge」断言的是不在），不在文档。
 - 重建页面（`dist` 不进仓，每台机器自己 build，**不带任何环境变量**；node/pnpm 用链路自己下的那颗，见 P13）：`export PATH="$PWD/dist/runtime-dev/sidecars/node/bin:$PATH"` → 仓库根 `pnpm install --frozen-lockfile` → `pnpm --dir apps/web-ui run build-only`。用 `dist/runtime-dev/bin/munk serve` 起的那台读的是产物树里那份副本，所以 build 完还要 `rsync -a --delete apps/web-ui/dist/ dist/runtime-dev/resources/core/recording-ui/`（`ui_routes.py:13-17` 按 layout 模式二选一）。
 
 #### P17　交付形态只装 Android 点检用得上的那几颗包

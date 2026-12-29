@@ -157,8 +157,9 @@ describe('SettingsPage', () => {
     ).toBe(true)
     expect(wrapper.text()).toContain('Proxy')
     expect(wrapper.text()).toContain('Role override')
-    expect(wrapper.text()).toContain('iOS Bridge')
-    expect(wrapper.text()).toContain('Enable sudo startup')
+    // iOS 桥那一栏跟着 P6 的入口收敛藏起来（交付形态不装 iOS runtime），恢复全量菜单要改 uiProfile.ts 那个集合
+    expect(wrapper.text()).not.toContain('iOS Bridge')
+    expect(wrapper.text()).not.toContain('Enable sudo startup')
     expect(wrapper.text()).toContain('Orchestration')
     expect(wrapper.text()).toContain('max_retry_attempts')
     expect(wrapper.text()).toContain('allow_retry_on_failed')
@@ -169,7 +170,7 @@ describe('SettingsPage', () => {
     expect(wrapper.text()).toContain('settle_delay_sec')
   })
 
-  it('disables save until proxy and iOS bridge required fields are filled', async () => {
+  it('disables save until the proxy url is filled, ignoring the hidden iOS bridge section', async () => {
     settingsData.value = {
       ...createSettingsData(),
       proxy: {
@@ -196,7 +197,6 @@ describe('SettingsPage', () => {
     expect(saveButton.attributes('disabled')).toBeDefined()
 
     await wrapper.find('input[placeholder="http://127.0.0.1:7890"]').setValue('http://127.0.0.1:7890')
-    await wrapper.find('input[placeholder="Enter the local sudo password"]').setValue('secret-pass')
     await flushPromises()
 
     expect(saveButton.attributes('disabled')).toBeUndefined()

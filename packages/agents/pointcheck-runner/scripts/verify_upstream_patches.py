@@ -733,7 +733,7 @@ def check_config_readiness_selfcheck() -> None:
           green_text.startswith(TEXT_HEADER) and red_text.startswith(TEXT_HEADER), TEXT_HEADER)
 
 
-UI_HIDDEN_ENTRIES = ("schedules", "recording", "cloud", "ai-plan-creation")
+UI_HIDDEN_ENTRIES = ("schedules", "recording", "cloud", "ai-plan-creation", "ios-bridge")
 UI_SHOWN_ENTRIES = ("apps",)
 UI_PROFILE_SOURCE = "apps/web-ui/src/shared/lib/uiProfile.ts"
 # P6 跟着改口径的上游用例：值 False = 这一行现在断言的是"入口不在"，True = 仍在
@@ -742,12 +742,14 @@ UI_SPEC_POLARITY = {
         ("Recording", False), ("Schedules", False), ("New", False), ("Import", True)],
     "apps/web-ui/src/features/home/__tests__/HomePage.spec.ts": [
         ("Start Recording", False), ("Open Schedules", False)],
+    "apps/web-ui/src/features/settings/__tests__/SettingsPage.spec.ts": [("iOS Bridge", False)],
 }
 UI_ENTRY_CALL_SITES = (
     "apps/web-ui/src/app/shell/navigation.ts",
     "apps/web-ui/src/features/home/pages/HomePage.vue",
     "apps/web-ui/src/features/devices/pages/DevicesPage.vue",
     "apps/web-ui/src/features/tests/components/TestsShellActions.vue",
+    "apps/web-ui/src/features/settings/pages/SettingsPage.vue",
 )
 
 
@@ -756,7 +758,7 @@ def check_ui_entry_profile_is_hardcoded() -> None:
 
     上一版靠 `VITE_MUNK_UI_ENTRIES=pointcheck npm run build` 开关，而 `dist` 和 `node_modules` 都不进仓——
     换台机器不带这个变量重跑 build 就默默回到全量菜单，2026-12-18 在 Windows 上正是这样被读成"改动没提交"。
-    所以这里钉四件事：集合硬编码在 uiProfile.ts、整个 web-ui 工程里没有那个变量、四个调用点还连着它、
+    所以这里钉四件事：集合硬编码在 uiProfile.ts、整个 web-ui 工程里没有那个变量、五个调用点还连着它、
     `apps` 这一项不在集合里。
     产物（`dist`）只报 INFO：没有它页面本来就 503，而"打包后搜不搜得到某个串"在 Vite 的 define 折叠下恒真，
     钉不住任何东西。
@@ -790,6 +792,17 @@ def check_ui_entry_profile_is_hardcoded() -> None:
         body = source(site)
         check(f"P6: {Path(site).name} 仍然走 uiProfile 这个开关",
               "from '@/shared/lib/uiProfile'" in body and "isEntryPointShown(" in body)
+
+    # 设置页那一栏是页面里的一段，不是一个路由：藏起来的同时必填校验必须跟着停，否则保存按钮被一个看不见的框钉死。
+    settings_page = source("apps/web-ui/src/features/settings/pages/SettingsPage.vue")
+    required_fields_gate = settings_page.split(
+        "function activeSectionMissingRequiredFields", 1)[-1].split("\n}", 1)[0]
+    check("P6: 设置页的 iOS 桥栏与必填校验共用同一个开关",
+          "const showIosBridgeSection = isEntryPointShown('ios-bridge')" in settings_page
+          and 'v-if="showIosBridgeSection"' in settings_page
+          and "showIosBridgeSection" in required_fields_gate
+          and "form.ios_bridge.sudo_enabled" in required_fields_gate,
+          f"gate lines={len(required_fields_gate.splitlines())}")
 
     for spec, expectations in UI_SPEC_POLARITY.items():
         for name, should_show in expectations:
