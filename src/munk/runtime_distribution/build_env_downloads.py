@@ -11,6 +11,39 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from munk.runtime_distribution.build_env_state import run_command
+
+# PyPI 在部分网络里取不动或取得极慢；镜像只换 index，版本继续由 uv.lock 钉，官方 index 留在后面兜底。
+PYPI_MIRROR_INDEX_URL = "https://pypi.tuna.tsinghua.edu.cn/simple"
+PYPI_OFFICIAL_INDEX_URL = "https://pypi.org/simple"
+
+# 兜底只在抛异常时触发，所以"连得上但取不动"必须是失败而不是无限等：
+# 连接 15 秒不成就换下一颗源，持续 30 秒低于 16 KiB/s 也算 stalled。
+CURL_CONNECT_TIMEOUT_SECONDS = "15"
+CURL_SPEED_LIMIT_BYTES_PER_SECOND = "16384"
+CURL_SPEED_TIME_SECONDS = "30"
+# urllib 那条腿没有"低速即断"的语义，只能给单次 socket 操作设上限；取件是流式写盘，
+# 所以 30 秒读不到下一段数据就抛，落进 download_first_available 的兜底。
+URLOPEN_TIMEOUT_SECONDS = 30
+
+
+def run_package_command(*, command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+    """包索引按镜像先、官方兜整条重跑。
+
+    uv 不会在一颗 index 连不上时改投另一颗（实测死 host 直接失败退出），所以次序只能我们自己试。
+    `PIP_INDEX_URL` 一起给：`python -m build` 的隔离环境用 pip，不吃 uv 的 index 旗标。
+    """
+    failures: list[str] = []
+    for index_url in (PYPI_MIRROR_INDEX_URL, PYPI_OFFICIAL_INDEX_URL):
+        attempt_env = os.environ.copy() if env is None else dict(env)
+        attempt_env["PIP_INDEX_URL"] = index_url
+        try:
+            run_command([*command, "--default-index", index_url], cwd=cwd, env=attempt_env)
+            return
+        except subprocess.CalledProcessError as exc:
+            failures.append(f"{index_url}: exit={exc.returncode}")
+    raise RuntimeError(f"every package index failed for {command[1:4]}:\n" + "\n".join(failures))
+
 
 def normalize_extracted_root(extract_root: Path) -> Path:
     children = [child for child in extract_root.iterdir() if child.name != "__MACOSX"]
@@ -98,6 +131,12 @@ def download_with_curl(*, url: str, destination: Path) -> None:
         "--location",
         "--silent",
         "--show-error",
+        "--connect-timeout",
+        CURL_CONNECT_TIMEOUT_SECONDS,
+        "--speed-limit",
+        CURL_SPEED_LIMIT_BYTES_PER_SECOND,
+        "--speed-time",
+        CURL_SPEED_TIME_SECONDS,
         "--output",
         str(temp_path),
         url,
@@ -118,7 +157,7 @@ def load_json_with_detected_proxy(url: str) -> object:
         headers={"User-Agent": "munk-runtime-builder/1.0"},
     )
     try:
-        with opener.open(request) as response:  # noqa: S310
+        with opener.open(request, timeout=URLOPEN_TIMEOUT_SECONDS) as response:  # noqa: S310
             return json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
         proxy_summary = format_proxy_summary(proxies)
@@ -141,7 +180,7 @@ def download_file_with_detected_proxy(*, url: str, destination: Path) -> None:
     ) as temp_file:
         temp_path = Path(temp_file.name)
     try:
-        with opener.open(request) as response, temp_path.open("wb") as handle:  # noqa: S310
+        with opener.open(request, timeout=URLOPEN_TIMEOUT_SECONDS) as response, temp_path.open("wb") as handle:  # noqa: S310
             shutil.copyfileobj(response, handle)
         temp_path.replace(destination)
     except (urllib.error.URLError, OSError) as exc:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -125,7 +126,7 @@ def activate_bundled_pnpm(*, node_dir: Path) -> None:
                 cwd=node_dir,
                 env=env,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
             last_error = exc
             continue
         if not pnpm_bin.exists():
@@ -136,6 +137,28 @@ def activate_bundled_pnpm(*, node_dir: Path) -> None:
         os.environ.update(env)
         return
     raise RuntimeError(f"bundled node failed to provide pnpm from {node_dir}: {last_error}")
+
+
+def install_locked_node_dependencies(*, pnpm_bin: str, workdir: Path) -> None:
+    """装依赖按镜像 registry 先、官方兜：只换 registry，版本继续由 pnpm-lock 钉。
+
+    registry 走命令行与 `npm_config_registry` 两处而不靠默认值——后者会被操作者的 `~/.npmrc` 盖掉。
+    """
+    failures: list[str] = []
+    for registry in (NPM_REGISTRY_MIRROR_URL, NPM_REGISTRY_OFFICIAL_URL):
+        env = dict(os.environ)
+        env["npm_config_registry"] = registry
+        try:
+            run_command(
+                [pnpm_bin, "install", "--frozen-lockfile", f"--registry={registry}"],
+                cwd=workdir,
+                env=env,
+            )
+        except (RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+            failures.append(f"{registry}: {exc}")
+            continue
+        return
+    raise RuntimeError("pnpm install failed from every registry:\n" + "\n".join(failures))
 
 
 def install_bundled_node_runtime(*, runtime_root: Path, download_dir: Path) -> None:
@@ -356,7 +379,7 @@ def prepare_ui_source_assets(
     workdir = cwd or paths.workspace_root
     install_required = force or install or not paths.workspace_node_modules.exists()
     if install_required:
-        run_command([pnpm_bin, "install", "--frozen-lockfile"], cwd=workdir)
+        install_locked_node_dependencies(pnpm_bin=pnpm_bin, workdir=workdir)
     _build_ui_dist(
         paths=paths,
         pnpm_bin=pnpm_bin,
@@ -392,7 +415,7 @@ def prepare_recording_source_assets(
         or not paths.recording_bridge_node_modules.exists()
     )
     if install_required:
-        run_command([pnpm_bin, "install", "--frozen-lockfile"], cwd=workdir)
+        install_locked_node_dependencies(pnpm_bin=pnpm_bin, workdir=workdir)
     _build_ui_dist(
         paths=paths,
         pnpm_bin=pnpm_bin,

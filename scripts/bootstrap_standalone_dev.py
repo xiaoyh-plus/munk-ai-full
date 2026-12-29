@@ -51,6 +51,7 @@ from munk.runtime_distribution import (  # noqa: E402
     write_launcher,
     write_state,
 )
+from munk.runtime_distribution.build_env_downloads import run_package_command  # noqa: E402
 
 ROOT_DIR = PROJECT_ROOT
 DEFAULT_RUNTIME_ROOT = ROOT_DIR / "dist" / "runtime-dev"
@@ -294,8 +295,8 @@ def _ensure_runtime_test_tools(*, uv_bin: str, runtime_python: Path) -> None:
     if _runtime_has_supported_pytest(runtime_python=runtime_python):
         return
     print(f"installing dev test tools into runtime: {', '.join(DEV_TEST_REQUIREMENTS)}")
-    subprocess.run(  # noqa: S603
-        [
+    run_package_command(
+        command=[
             uv_bin,
             "pip",
             "install",
@@ -304,7 +305,6 @@ def _ensure_runtime_test_tools(*, uv_bin: str, runtime_python: Path) -> None:
             *DEV_TEST_REQUIREMENTS,
         ],
         cwd=ROOT_DIR,
-        check=True,
     )
 
 

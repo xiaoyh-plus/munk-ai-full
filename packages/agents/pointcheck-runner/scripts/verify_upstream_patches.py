@@ -1076,7 +1076,7 @@ def check_uv_is_the_only_resolver() -> None:
 
     node_cases = (
         ("prepare_recording_source_assets", build_env_assets,
-         ('"install", "--frozen-lockfile"', '"--dir"', "_build_ui_dist(", "ensure_pnpm_available()")),
+         ('install_locked_node_dependencies(', '"--dir"', "_build_ui_dist(", "ensure_pnpm_available()")),
         ("_build_ui_dist", build_env_assets,
          ('"run", "generate:local-api-types"', '"run", "build"', "recording_web_dist")),
         ("prepare_ios_bridge_source_assets", build_env_ios_bridge,
@@ -1216,23 +1216,24 @@ class _Probe:
     MISSING = object()
 
 
-def patch_and_record(module: object, patches: dict[str, object], calls: list[list[str]], thunk) -> None:
-    """临时替换模块里的探针与 run_command，跑完原样还回去——只记 argv，一条子进程都不起。"""
-    saved = {name: getattr(module, name, _Probe.MISSING) for name in patches}
+def patch_and_record(modules: object, patches: dict[str, object], calls: list[list[str]], thunk) -> None:
+    """临时替换这些模块里的探针与 run_command，跑完原样还回去——只记 argv，一条子进程都不起。"""
+    targets = modules if isinstance(modules, tuple) else (modules,)
+    saved = [(module, name, getattr(module, name, _Probe.MISSING)) for module in targets for name in patches]
 
     def record(argv, **_kwargs) -> None:
         calls.append([str(part) for part in argv])
 
-    for name, value in patches.items():
-        setattr(module, name, record if value is _Probe.RECORD else value)
+    for module, name, _previous in saved:
+        setattr(module, name, record if patches[name] is _Probe.RECORD else patches[name])
     try:
         thunk()
     finally:
-        for name, value in saved.items():
-            if value is _Probe.MISSING:
+        for module, name, previous in saved:
+            if previous is _Probe.MISSING:
                 delattr(module, name)
             else:
-                setattr(module, name, value)
+                setattr(module, name, previous)
 
 
 def check_release_delivery_switches() -> None:
@@ -1317,13 +1318,40 @@ def check_release_delivery_switches() -> None:
              "不在" if not (sidecars / "node_modules" / ".pnpm").exists() else "还在")
 
 
+def check_package_index_mirror_order() -> None:
+    """P19：装依赖与取件的"镜像先、官方兜"必须是能真兜的——次序写死，且失败要能被 catching 到。
+
+    只钉源码里的形状：真下不动的那发要在别的机器上才看得见，本机量不了延迟。
+    """
+    downloads = source("src/munk/runtime_distribution/build_env_downloads.py")
+    check("P19: curl 带连接与低速上限，镜像慢而不断才会落进兜底而不是干等",
+          '"--connect-timeout"' in downloads and '"--speed-limit"' in downloads and '"--speed-time"' in downloads)
+    check("P19: urllib 那两条腿也带 timeout（没有 curl 的机器走的就是它们）",
+          downloads.count("timeout=URLOPEN_TIMEOUT_SECONDS") == 2)
+    check("P19: 包索引镜像排在官方前面，且这条次序写死在源码里没有开关",
+          downloads.index("PYPI_MIRROR_INDEX_URL = ") < downloads.index("PYPI_OFFICIAL_INDEX_URL = ")
+          and "for index_url in (PYPI_MIRROR_INDEX_URL, PYPI_OFFICIAL_INDEX_URL)" in downloads
+          and "PYPI_MIRROR_INDEX_URL = \"https://pypi.tuna.tsinghua.edu.cn/simple\"" in downloads)
+    check("P19: 装依赖的四条 uv 腿走 run_package_command；build_env 里剩下的 run_command 只有 export、装本地 wheel、pip check 这三条不碰索引",
+          source("src/munk/runtime_distribution/build_env.py").count("run_package_command(") == 2
+          and source("src/munk/runtime_distribution/build_env.py").count("run_command(") == 3
+          and source("src/munk/runtime_distribution/install_strategies.py").count("run_package_command(") == 1
+          and source("scripts/bootstrap_standalone_dev.py").count("run_package_command(") == 1)
+    assets = source("src/munk/runtime_distribution/build_env_assets.py")
+    check("P19: pnpm 装依赖带镜像 registry 先、官方兜，且不留裸 --frozen-lockfile 的调用点",
+          "for registry in (NPM_REGISTRY_MIRROR_URL, NPM_REGISTRY_OFFICIAL_URL)" in assets
+          and assets.count('run_command([pnpm_bin, "install", "--frozen-lockfile"') == 0)
+    check("P19: 兜底的 except 覆盖 CalledProcessError——run_command 抛的是它，只捕 RuntimeError 等于没有兜底",
+          assets.count("except (RuntimeError, subprocess.CalledProcessError, OSError)") >= 2)
+
+
 def check_probe_dispatch() -> None:
     """命令不是纸面上的：Python 侧钉"每条装依赖的 argv 都由 uv 发起"，Node 侧钉 pnpm/npm 两条分支真的各拼各的。
 
     上面那组钉是源码里的字，这里钉的是 argv——只在本机内存里换 `run_command` 和 `probe_pnpm`，
     既不碰网络也不起子进程，所以"这台机器装没装 uv/pnpm"不影响结论。
     """
-    from munk.runtime_distribution import build_env, build_env_assets, build_env_ios_bridge
+    from munk.runtime_distribution import build_env, build_env_assets, build_env_downloads, build_env_ios_bridge
 
     runtime_python = Path("/runtime/bin/python")
     pointcheck_dir = REPO / "packages/agents/pointcheck-runner"
@@ -1343,7 +1371,7 @@ def check_probe_dispatch() -> None:
 
     uv_calls: list[list[str]] = []
     patch_and_record(
-        build_env,
+        (build_env, build_env_downloads),
         {"run_command": _Probe.RECORD, "check_uv_lock": lambda **_kw: None},
         uv_calls,
         python_leg,
@@ -1377,7 +1405,7 @@ def check_probe_dispatch() -> None:
 
     check("P13: 录屏那条腿每条命令都由 pnpm 发起——workspace 一次 frozen-lockfile 安装、--dir 逐个建",
           pnpm_calls and all(argv[0] == "/fake/bin/pnpm" for argv in pnpm_calls)
-          and pnpm_calls[0] == ["/fake/bin/pnpm", "install", "--frozen-lockfile"]
+          and pnpm_calls[0] == ["/fake/bin/pnpm", "install", "--frozen-lockfile", "--registry=https://registry.npmmirror.com"]
           and index_of(pnpm_calls, "--dir", "generate:local-api-types") >= 0
           and "--legacy-peer-deps" not in " ".join(" ".join(argv) for argv in pnpm_calls),
           [argv[1:2] + argv[-2:] for argv in pnpm_calls])
@@ -1444,6 +1472,7 @@ def main() -> int:
     check_ui_entry_profile_is_hardcoded()
     check_plan_verdict_buckets()
     check_uv_is_the_only_resolver()
+    check_package_index_mirror_order()
     check_release_delivery_switches()
     check_probe_dispatch()
     check_device_channel_is_the_upstream_handle()

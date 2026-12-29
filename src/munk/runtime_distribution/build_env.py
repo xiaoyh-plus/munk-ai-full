@@ -80,6 +80,9 @@ from munk.runtime_distribution.build_env_downloads import (
 from munk.runtime_distribution.build_env_downloads import (
     load_json_with_detected_proxy as _load_json_with_detected_proxy_impl,
 )
+from munk.runtime_distribution.build_env_downloads import (
+    run_package_command,
+)
 from munk.runtime_distribution.build_env_ios_bridge import (
     IOSBridgeRuntimeAssetPaths,
     IOSBridgeSourceAssetPaths,
@@ -561,8 +564,8 @@ def sync_project_dependencies(
             ],
             cwd=cwd,
         )
-        run_command(
-            [
+        run_package_command(
+            command=[
                 uv_bin,
                 "pip",
                 "install",
@@ -585,8 +588,8 @@ def install_editable_project(
     cwd: Path,
     env: dict[str, str] | None = None,
 ) -> None:
-    run_command(
-        [
+    run_package_command(
+        command=[
             uv_bin,
             "pip",
             "install",

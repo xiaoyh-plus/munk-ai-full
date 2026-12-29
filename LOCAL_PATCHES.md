@@ -2,7 +2,7 @@
 
 这份文件只登记**现在还生效**的上游改动：改之前用户看到什么、改完变成什么、代码落在哪、换基线时怎么确认它还在。被撤掉的写法不进这份文件——git log 是它们的记录处。
 
-编号是条目的 id，**发出去不回收**：现存 14 条，下一个可用号是 **P19**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
+编号是条目的 id，**发出去不回收**：现存 15 条，下一个可用号是 **P20**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
 
 ## 基线
 
@@ -19,7 +19,7 @@
 
 | 类别 | 数量 |
 |---|---|
-| 改上游**已有**文件（手写） | 52 个，+1375 / −265（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组与 P17 摘掉的两颗设备 runtime 也在这个文件） |
+| 改上游**已有**文件（手写） | 53 个，+1453 / −278（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组与 P17 摘掉的两颗设备 runtime 也在这个文件） |
 | 在上游目录里**新增**文件 | 5 个，全在 `apps/web-ui/`（`uiProfile.ts`、`useDeviceDiscoveryQuery.ts`、两条 mutation、一条 spec） |
 | 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +632/−58、`src/shared/contracts/generated/local-api.ts` +438/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
 | 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个 |
@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 202 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 208 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -157,6 +157,23 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 **改了哪些文件**：`build_env_assets.py:27/:90/:158/:340` +69/−3、`services/recording/bridge_manager.py:128/:141/:344/:378` +41/−4、`runtime_distribution/__init__.py` 两行导出 +2/0（P17 在同一文件又加了两行）、`scripts/bootstrap_standalone_dev.py:148`、`scripts/runtime_release/assembly.py:383`（后两个文件里还有 P12 与 P17 的改动；`build_env_assets.py:340` 那段在 P17 后被抽进 `_build_ui_dist`，录制和界面共用）。
 
 **由哪个检查钉着**：`check_uv_is_the_only_resolver()`（与 P12 共用）、`check_recording_bridge_command()`、`check_recording_bridge_autostart_is_gone()`。
+
+#### P19　剩下三条下载腿也按镜像先、官方兜，并把"兜不住"的两处修成真兜得住
+
+**为什么改**：P12① 只覆盖 PBS、platform-tools、node、以及"用 npm 装 pnpm"那一发。装环境真正花时间的三条还在官方源上——PyPI 的整条依赖闭包（四条 `uv` 命令一个 index 参数都不带）、`pnpm install --frozen-lockfile` 拉的那棵 `node_modules`（registry 只给了装 pnpm 那颗小包）、以及 `downloads.munk.sh` 的模型。前两条这次关掉；模型那条不换：它只有上游自己一颗 host，第三方镜像不存在，加假兜底等于多写一条永远走不通的路。
+
+**还有两处"看着有兜底、其实没有"**：`download_first_available()` 的兜底只在抛异常时触发，而 curl 不带任何超时，镜像**慢而不断**就一直卡在第一颗；`activate_bundled_pnpm()` 的换源循环只 `except RuntimeError`，而 `run_command` 走的是 `subprocess.run(check=True)`，抛的是 `subprocess.CalledProcessError`——那颗 `except` 一个字都接不到，npmmirror 一挂就是整条腿失败。
+
+**怎么改**：
+
+- 新函数 `run_package_command()`：同一条命令按镜像 index、官方 index 各跑一次（TUNA 先、`pypi.org` 兜），并给每次带上 `PIP_INDEX_URL`——`python -m build` 的隔离环境用 pip，不吃 uv 的 index 旗标。**不做"两颗 index 并列"**：实测 uv 在一颗 index 连不上时直接失败退出，不会改投另一颗，而且并列写法里显式 `--index` 会排在 `--default-index` 前面，等于官方优先。
+- 新函数 `install_locked_node_dependencies()`：`pnpm install --frozen-lockfile` 带 `--registry` 与 `npm_config_registry` 两处（后者防操作者的 `~/.npmrc` 盖掉默认），镜像 registry 先、官方兜。
+- curl 加 `--connect-timeout 15` / `--speed-limit 16384` / `--speed-time 30`，urllib 两条腿加 `timeout=30`；`except` 补上 `subprocess.CalledProcessError` 与 `OSError`。
+- 次序、阈值全部是源码常量，没有开关。iOS 桥那条 `pnpm install` 不动（交付形态里 iOS 已关）。
+
+**改了哪些文件**：`build_env_downloads.py`（新增 `run_package_command()` 与四颗常量、curl argv、两处 urlopen timeout）、`build_env.py:567/:591`、`install_strategies.py:80`、`scripts/bootstrap_standalone_dev.py:298`、`build_env_assets.py`（新增 `install_locked_node_dependencies()`、两处调用点、`activate_bundled_pnpm` 的 except）。
+
+**由哪个检查钉着**：`check_package_index_mirror_order()`（六条：curl 旗标、urllib 两处 timeout、index 次序、四条 uv 腿的归口、pnpm registry 次序、except 覆盖面）。实测两条留在这里而不是文档里：镜像先这条能装上（TUNA 答的 simple index 与 wheel URL 都是它），把镜像位换成死 host 时官方兜底确实装上。
 
 ### 五、交付形态与测试入口
 

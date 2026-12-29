@@ -16,7 +16,7 @@ from .build_env import (
     clean_project_build_artifacts,
     ensure_uv_available,
     install_editable_project,
-    run_command,
+    run_package_command,
 )
 
 
@@ -77,8 +77,8 @@ def build_project_wheels(
             download_dir=download_dir,
             version_config_path=version_config_path,
         )
-        run_command(
-            [
+        run_package_command(
+            command=[
                 uv_bin,
                 "run",
                 "--python",
