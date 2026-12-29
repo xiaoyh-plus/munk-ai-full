@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 208 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 209 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -179,13 +179,14 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 
 #### P6　菜单收敛：写死在源码里，不用构建开关
 
-- **现象**：交付给人看的应该是点检这一套，而上游默认菜单里定时任务、录屏、应用、云、AI 建案全在。
+- **现象**：交付给人看的应该是点检这一套，而上游默认菜单里定时任务、录屏、云、AI 建案全在。
 - **改完**：`uiProfile.ts` 里一个隐藏集合 + `isEntryPointShown()`，接四个消费点。**写死而不是构建开关**：构建期开关的效果只有在每台机器每次构建都记得带那个变量时才存在——同一份仓、同一个 commit，不带 env 重建出来就是上游全量菜单，操作者只会理解成"这个改动没生效"。写死之后"clone → build → 起服务"就是交付形态，没有第二步真相。
 - **影响面**：只藏入口，路由与页面都在（直连 `/recording` 仍渲染工作台）；已落库的 schedule 照旧被后端执行；`RunPlansPage.vue:204` 那个「Enable schedule」复选框**没藏**（同页三条用例依赖它），所以勾上仍能建出侧边栏看不见的 schedule；顶部下拉标题仍是 `tests.createTitle`，展开后只剩「导入」。
 - **代价**：`app/__tests__/AppShell.spec.ts` 三条 + `features/home/__tests__/HomePage.spec.ts` 两条原来钉的是"录屏/定时/新建入口在"，现在极性被翻——它们钉的是**交付形态**。恢复全量菜单**只有一个办法**：改那个集合 + 翻回断言。
-- **落点**：新文件 `apps/web-ui/src/shared/lib/uiProfile.ts:3`（`POINTCHECK_HIDDEN_ENTRIES = ['schedules','recording','apps','cloud','ai-plan-creation']`）；`app/shell/navigation.ts:36`（侧边栏本来就 100% 由路由表的 `meta.sidebar` 派生，所以 `routes.ts` 一字未动，隐藏靠 feature 名而不是路由标志）、`features/home/pages/HomePage.vue:166/175`、`features/devices/pages/DevicesPage.vue:190`、`features/tests/components/TestsShellActions.vue:40`。放 `shared/lib` 是因为 `features/*` 不能反向依赖 `app/*`。
-- **判据**：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；页面这块的判据在 `verify_upstream_patches.py::check_ui_entry_profile_is_hardcoded()`（13 条），不在文档。
-- 重建页面（`dist` 不进仓，每台机器自己 build，**不带任何环境变量**；node/pnpm 用链路自己下的那颗，见 P13）：`export PATH="$PWD/dist/runtime-dev/sidecars/node/bin:$PATH"` → 仓库根 `pnpm install --frozen-lockfile` → `pnpm --dir apps/web-ui run build-only`。
+- **`apps` 不在隐藏集**：App 登记是点检那条导入链的前置——`table_import_api` 要非空 `app_id`（`packages/agents/pointcheck-runner/src/pointcheck/table_import_api.py:58`），`ImportPlanDialog.vue:30/74` 在零 App 时把导入按钮禁用。所以界面里必须留一条建 App 的路。
+- **落点**：新文件 `apps/web-ui/src/shared/lib/uiProfile.ts:4`（`POINTCHECK_HIDDEN_ENTRIES = ['schedules','recording','cloud','ai-plan-creation']`）；`app/shell/navigation.ts:36`（侧边栏本来就 100% 由路由表的 `meta.sidebar` 派生，所以 `routes.ts` 一字未动，隐藏靠 feature 名而不是路由标志）、`features/home/pages/HomePage.vue:166/175`、`features/devices/pages/DevicesPage.vue:190`、`features/tests/components/TestsShellActions.vue:40`。放 `shared/lib` 是因为 `features/*` 不能反向依赖 `app/*`。
+- **判据**：`grep -n "isEntryPointShown" apps/web-ui/src/app/shell/navigation.ts`；页面这块的判据在 `verify_upstream_patches.py::check_ui_entry_profile_is_hardcoded()`（14 条，含"`apps` 不在隐藏集"），不在文档。
+- 重建页面（`dist` 不进仓，每台机器自己 build，**不带任何环境变量**；node/pnpm 用链路自己下的那颗，见 P13）：`export PATH="$PWD/dist/runtime-dev/sidecars/node/bin:$PATH"` → 仓库根 `pnpm install --frozen-lockfile` → `pnpm --dir apps/web-ui run build-only`。用 `dist/runtime-dev/bin/munk serve` 起的那台读的是产物树里那份副本，所以 build 完还要 `rsync -a --delete apps/web-ui/dist/ dist/runtime-dev/resources/core/recording-ui/`（`ui_routes.py:13-17` 按 layout 模式二选一）。
 
 #### P17　交付形态只装 Android 点检用得上的那几颗包
 

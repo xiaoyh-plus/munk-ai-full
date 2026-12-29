@@ -733,7 +733,8 @@ def check_config_readiness_selfcheck() -> None:
           green_text.startswith(TEXT_HEADER) and red_text.startswith(TEXT_HEADER), TEXT_HEADER)
 
 
-UI_HIDDEN_ENTRIES = ("schedules", "recording", "apps", "cloud", "ai-plan-creation")
+UI_HIDDEN_ENTRIES = ("schedules", "recording", "cloud", "ai-plan-creation")
+UI_SHOWN_ENTRIES = ("apps",)
 UI_PROFILE_SOURCE = "apps/web-ui/src/shared/lib/uiProfile.ts"
 # P6 跟着改口径的上游用例：值 False = 这一行现在断言的是"入口不在"，True = 仍在
 UI_SPEC_POLARITY = {
@@ -755,7 +756,8 @@ def check_ui_entry_profile_is_hardcoded() -> None:
 
     上一版靠 `VITE_MUNK_UI_ENTRIES=pointcheck npm run build` 开关，而 `dist` 和 `node_modules` 都不进仓——
     换台机器不带这个变量重跑 build 就默默回到全量菜单，2026-12-18 在 Windows 上正是这样被读成"改动没提交"。
-    所以这里钉三件事：集合硬编码在 uiProfile.ts、整个 web-ui 工程里没有那个变量、四个调用点还连着它。
+    所以这里钉四件事：集合硬编码在 uiProfile.ts、整个 web-ui 工程里没有那个变量、四个调用点还连着它、
+    `apps` 这一项不在集合里。
     产物（`dist`）只报 INFO：没有它页面本来就 503，而"打包后搜不搜得到某个串"在 Vite 的 define 折叠下恒真，
     钉不住任何东西。
     """
@@ -766,6 +768,11 @@ def check_ui_entry_profile_is_hardcoded() -> None:
           [name for name in UI_HIDDEN_ENTRIES if f"'{name}'" not in profile])
     check("P6: uiProfile.ts 不再读任何构建变量",
           "import.meta.env" not in profile and "VITE_MUNK_UI_ENTRIES" not in profile)
+    # App 登记是点检导入表格那条链的前置（table_import_api 要非空 app_id，ImportPlanDialog 在零 App 时禁用），
+    # 所以这一项不能被顺手塞回隐藏集。
+    check("P6: apps 不在隐藏集里（点检需要 App 入口）",
+          all(f"'{name}'" not in profile for name in UI_SHOWN_ENTRIES),
+          [name for name in UI_SHOWN_ENTRIES if f"'{name}'" in profile])
 
     web_ui = REPO / "apps" / "web-ui"
     strays: list[str] = []
