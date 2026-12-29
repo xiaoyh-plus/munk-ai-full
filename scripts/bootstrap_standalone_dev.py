@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -52,10 +53,12 @@ from munk.runtime_distribution import (  # noqa: E402
     write_state,
 )
 from munk.runtime_distribution.build_env_downloads import run_package_command  # noqa: E402
+from munk.paths import assets_root  # noqa: E402
 
 ROOT_DIR = PROJECT_ROOT
 DEFAULT_RUNTIME_ROOT = ROOT_DIR / "dist" / "runtime-dev"
 DEFAULT_BUILD_CONFIG = ROOT_DIR / "config" / "build" / "build.yaml"
+POINTCHECK_SEED_DIR = ROOT_DIR / "packages" / "agents" / "pointcheck-runner" / "seed"
 DEV_TEST_REQUIREMENTS = ("pytest>=8.0.0",)
 
 
@@ -268,6 +271,7 @@ def main() -> int:
                 download_dir=args.download_dir.resolve(),
             )
 
+    _seed_pointcheck_demo()
     launcher_path = write_launcher(runtime_root=runtime_root, runtime_python=runtime_python)
     write_state(
         state_path,
@@ -289,6 +293,28 @@ def main() -> int:
         joined = ", ".join(str(project.project_dir) for project in section["editable_projects"])
         print(f"{section['name']}: {joined}")
     return 0
+
+
+def _seed_pointcheck_demo() -> None:
+    """开发机上预置一个 App（android-settings）和一份三行的演示 plan，setup 完打开界面就能选到跑。
+
+    只拷文件：`POST /v1/apps` 建 App 必定跑一次知识嵌入，模型不在就 422；plan 那份 sqlite 索引不用写，
+    列表时按磁盘文件自愈重建（`src/munk/planning/index_store.py:439`）。落点是 serve 自己用的那颗 assets
+    root（profile home），所以发布产物不带——客户那台是 unzip → serve，没有 bootstrap 这一趟。
+    """
+    root = assets_root()
+    created: list[str] = []
+    for source in sorted(POINTCHECK_SEED_DIR.rglob("*")):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(POINTCHECK_SEED_DIR)
+        destination = root / relative
+        if destination.exists():
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        created.append(relative.as_posix())
+    print(f"pointcheck seed → {root}: {'、'.join(created) if created else '已就位，未改动'}")
 
 
 def _ensure_runtime_test_tools(*, uv_bin: str, runtime_python: Path) -> None:

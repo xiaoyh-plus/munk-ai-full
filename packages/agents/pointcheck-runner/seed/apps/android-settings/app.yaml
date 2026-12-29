@@ -1,0 +1,7 @@
+app_id: android-settings
+app_name: Android 设置
+platform: android
+app_introduction_ref: introduction.md
+app_knowledge_ref: app_knowledge.json
+android:
+  package_name: com.android.settings

@@ -1,0 +1,115 @@
+{
+  "plan_id": "plan_pointcheck_demo",
+  "name": "设置点检（演示）",
+  "app_id": "android-settings",
+  "source": "plan_import",
+  "version": "v1.0",
+  "acceptance_criteria": [],
+  "cases": [
+    {
+      "case_id": "004",
+      "title": "显示页能看到亮度调节",
+      "intent": "显示页能看到亮度调节",
+      "preconditions": [
+        "显示"
+      ],
+      "expected": [
+        "页面显示\"亮度\""
+      ],
+      "procedure": [
+        "首页点「显示和触控」"
+      ],
+      "post_action": [],
+      "setup": [],
+      "is_core_case": false,
+      "runner_goal": "首页点「显示和触控」",
+      "acceptance_criteria_indices": [],
+      "budget": null,
+      "start_state": {
+        "mode": "reset",
+        "page_id": null
+      },
+      "ai_guidance": null,
+      "source_metadata": {
+        "page": "显示和触控",
+        "row_no": "5",
+        "fingerprint": "5073a59c7d9d",
+        "assert_type": "exists",
+        "assert_target": "亮度"
+      }
+    },
+    {
+      "case_id": "005",
+      "title": "显示页有深色主题条目",
+      "intent": "显示页有深色主题条目",
+      "preconditions": [
+        "显示",
+        "在「外观」分组下；别的 ROM 可能叫\"深色\"或\"夜间模式\""
+      ],
+      "expected": [
+        "页面显示\"深色主题\""
+      ],
+      "procedure": [
+        "首页点「显示和触控」"
+      ],
+      "post_action": [],
+      "setup": [],
+      "is_core_case": false,
+      "runner_goal": "首页点「显示和触控」",
+      "acceptance_criteria_indices": [],
+      "budget": null,
+      "start_state": {
+        "mode": "reset",
+        "page_id": null
+      },
+      "ai_guidance": null,
+      "source_metadata": {
+        "page": "显示和触控",
+        "row_no": "6",
+        "fingerprint": "7dddc8214f66",
+        "assert_type": "exists",
+        "assert_target": "深色主题"
+      }
+    },
+    {
+      "case_id": "006",
+      "title": "声音页能看到各通道音量条",
+      "intent": "声音页能看到各通道音量条",
+      "preconditions": [
+        "声音",
+        "AOSP 声音页按通道命名（媒体/通话/铃声/通知/闹钟音量），没有单独叫\"音量\"的条目"
+      ],
+      "expected": [
+        "页面显示\"媒体音量\""
+      ],
+      "procedure": [
+        "首页点「提示音和振动」"
+      ],
+      "post_action": [],
+      "setup": [],
+      "is_core_case": false,
+      "runner_goal": "首页点「提示音和振动」",
+      "acceptance_criteria_indices": [],
+      "budget": null,
+      "start_state": {
+        "mode": "reset",
+        "page_id": null
+      },
+      "ai_guidance": null,
+      "source_metadata": {
+        "page": "提示音和振动",
+        "row_no": "7",
+        "fingerprint": "8c00dd7b460e",
+        "assert_type": "exists",
+        "assert_target": "媒体音量"
+      }
+    }
+  ],
+  "source_metadata": {
+    "import_source": "plan_import",
+    "original_plan_id": "plan_pointcheck_demo",
+    "original_source": "pointcheck-csv",
+    "original_version": "1",
+    "import_file_name": "settings.csv"
+  }
+}

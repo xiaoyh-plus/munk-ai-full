@@ -2,7 +2,7 @@
 
 这份文件只登记**现在还生效**的上游改动：改之前用户看到什么、改完变成什么、代码落在哪、换基线时怎么确认它还在。被撤掉的写法不进这份文件——git log 是它们的记录处。
 
-编号是条目的 id，**发出去不回收**：现存 15 条，下一个可用号是 **P20**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
+编号是条目的 id，**发出去不回收**：现存 16 条，下一个可用号是 **P21**。同一个号只在这份台账与 `packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py` 的标签里成对出现，改号两处一起改。条目里的测试数与耗时是**它落地那天的数**。
 
 ## 基线
 
@@ -19,10 +19,10 @@
 
 | 类别 | 数量 |
 |---|---|
-| 改上游**已有**文件（手写） | 53 个，+1453 / −278（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组与 P17 摘掉的两颗设备 runtime 也在这个文件） |
+| 改上游**已有**文件（手写） | 53 个，+1477 / −276（P14 那行 `pyproject.toml` 在里面，P12③ 的 dev 组、P17 摘掉的两颗设备 runtime、P20 预置数据那一步都落在同一批文件里） |
 | 在上游目录里**新增**文件 | 5 个，全在 `apps/web-ui/`（`uiProfile.ts`、`useDeviceDiscoveryQuery.ts`、两条 mutation、一条 spec） |
 | 契约产物重新生成 | 2 个（`apps/web-ui/openapi/local-api.json` +632/−58、`src/shared/contracts/generated/local-api.ts` +438/−58）——由上游自己那条 `pnpm -w run generate:contracts` 刷，脚本与生成器我们都没改；快照因此带得上 3 条 pointcheck 路由与 4 个判定分桶字段（前者靠 P12③ 把本包登记进根 dev 组）。**那 58 行减号不是我们的接口**：全是 422 那句 `"description"` 从 `"Unprocessable Content"` 变成 `"Unprocessable Entity"`——这句话是 FastAPI 拿 `http.HTTPStatus(422).phrase` 填的，**由生成用的那颗 python 决定**（本机 3.10 与 3.9 实测都出 `Entity`；`Content` 那侧来自 CPython 后来的措辞变更，本机没有那颗解释器，没实测）。fastapi 两边同为 `uv.lock` 钉的 `0.136.1`，不是版本差。**后果**：在这颗 3.10 上跑这条命令一定会连那 58 行一起改掉，跑完 `check:contracts` 才自洽 |
-| 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个 |
+| 我们自己的子项目 | `packages/agents/pointcheck-runner/`：源码 15 个 `.py`、单测 12 个文件、脚本 8 个、预置数据 `seed/` 3 份（在 `src` 外面，不进 wheel） |
 | 删掉上游文件 | 0 |
 
 复核口径（这三条就是本文数字的来源，别拿本文当基线）：
@@ -30,7 +30,7 @@
 ```bash
 git diff --numstat v0.34.1 --diff-filter=M -- . ':(exclude)packages/agents/pointcheck-runner' \
   ':(exclude)apps/web-ui/openapi' ':(exclude)apps/web-ui/src/shared/contracts/generated' ':(exclude)uv.lock'
-uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 209 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
+uv run --project . python packages/agents/pointcheck-runner/scripts/verify_upstream_patches.py   # 222 PASS / 10 INFO / 0 failure（12-29 现跑；INFO 是只读观测项——本机配置、产物新旧、已删的东西在不在，不计失败）
 uv run --project . --extra test python -m pytest packages/agents/pointcheck-runner/tests -q       # 119 passed
 ```
 
@@ -205,6 +205,18 @@ pnpm 的版本号是源码里的一个常量（`PNPM_RUNTIME_VERSION = "10.18.3"
 **改了哪些文件**：`src/munk/runtime_distribution/` 的 `registry.py` +32/−19、`build_env_assets.py` +106/−17、`build_env.py` +36/0、`assembly_common.py` +42/0、`__init__.py` +2/0；`src/munk/adapters/local_api/app.py` +2/−1；`scripts/runtime_release/assembly.py` +26/−4、`scripts/bootstrap_standalone_dev.py` +16/−3；`config/build/build.yaml` 与 `build.no-review.yaml` 各删那 6 行 `recording:`；根 `pyproject.toml` −4、根 `uv.lock` −149。产物：zip 375 MB、树 817 MB、`sidecars/` 只剩 `android-adb`、`resources/core/recording-ui/index.html` 在位。
 
 **由哪个检查钉着**：`verify_upstream_patches.py::check_release_delivery_switches()`（15 条 PASS + 3 条 INFO，INFO 只读产物树）。判据一律问解析器——`registry.CORE_PACKAGE_SPECS` / `FEATURE_SPECS_BY_NAME` 加 `resolve_workspace_sections` / `flatten_workspace_projects`，**不自己写那份 YAML 的解析**（自写一份就会和上游那颗 loader 漂）。
+
+#### P20　setup 预置一颗 App 与一份三行 plan，开发机装完就选到能跑的用例
+
+**为什么改**：setup 跑完界面里是空的——要先建 App、再导一次表才有可选的用例。而"从页面建 App"这条路自己就撞：`POST /v1/apps` 建 App 必定跑一次知识嵌入（`src/munk/app_assets/service.py:111`），嵌入模型没落进 profile home 就是 422。
+
+**怎么改**：`packages/agents/pointcheck-runner/seed/` 放三份生成好的数据——`apps/android-settings/app.yaml` + `introduction.md`、`plans/android-settings/plan_pointcheck_demo.json`（用例取 `tables/settings.csv` 的 004 / 005 / 006 三行，plan_id 写死以便重复）。bootstrap 在写 launcher 之前把它们拷进 serve 自己用的那颗 assets root（`munk.paths.assets_root()`，即 profile home 下的 `assets/`），**已存在就跳过**，没有开关。不写那份 sqlite 索引（plan 列表按磁盘文件自愈重建，`src/munk/planning/index_store.py:439`），不发请求（因此不吃嵌入模型）。
+
+**只落 dev**：发布链没有这一步（客户那台是 unzip → serve），`seed/` 在包根 `src` 外面，setuptools 打不进 wheel，数据也进不了产物。
+
+**改了哪些文件**：`scripts/bootstrap_standalone_dev.py`——`import shutil`、`from munk.paths import assets_root`、`POINTCHECK_SEED_DIR`、新函数 `_seed_pointcheck_demo()` 与 `main()` 里那一行调用。包内新增 `seed/` 三份文件。
+
+**由哪个检查钉着**：`check_demo_seed_data_is_valid()`（6 条，逐字走上游的 `AppProfile`、`RequirementPlan`、`validate_case_for_runner`，再与表本身对一次防滑移）与 `check_demo_seed_is_wired_into_bootstrap()`（6 条：`main` 调了这一步、落点问那颗解析器、幂等且无开关、不发请求、两条发布链都不带、`seed/` 进不了 wheel）。
 
 #### P14　单测
 

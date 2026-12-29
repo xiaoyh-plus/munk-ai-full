@@ -1325,6 +1325,113 @@ def check_release_delivery_switches() -> None:
              "不在" if not (sidecars / "node_modules" / ".pnpm").exists() else "还在")
 
 
+SEED_APP_ID = "android-settings"
+SEED_PACKAGE = "com.android.settings"
+SEED_PLAN_ID = "plan_pointcheck_demo"
+SEED_CASE_IDS = ("004", "005", "006")
+SEED_DIR = "packages/agents/pointcheck-runner/seed"
+SEED_TABLE = "packages/agents/pointcheck-runner/tables/settings.csv"
+DEV_BOOTSTRAP = "scripts/bootstrap_standalone_dev.py"
+
+
+def check_demo_seed_data_is_valid() -> None:
+    """P20 那半：seed 的三份数据在上游自己的模型里合法。
+
+    数据坏了不在 setup 当期响，而是等 serve 读到才炸（App 详情 500、plan 列表少一行），所以这里逐字走
+    上游那三个校验器：`AppProfile`、`RequirementPlan`、`validate_case_for_runner`，再对一次表本身防滑移。
+    """
+    import json
+
+    import yaml
+
+    from munk.app_assets.models import AppProfile
+    from munk.app_assets.storage import AppRegistry
+    from munk.planning.models import RequirementPlan
+    from munk.running import validate_case_for_runner
+    from pointcheck.table import requests_from_bytes
+    from pointcheck.table_plan import raw_plan_from
+
+    app_path = REPO / SEED_DIR / "apps" / SEED_APP_ID / "app.yaml"
+    intro_path = REPO / SEED_DIR / "apps" / SEED_APP_ID / "introduction.md"
+    plan_path = REPO / SEED_DIR / "plans" / SEED_APP_ID / f"{SEED_PLAN_ID}.json"
+    missing = [str(p.relative_to(REPO)) for p in (app_path, intro_path, plan_path) if not p.is_file()]
+    check("P20: seed 的三份文件在位", not missing, f"missing={missing}")
+    if missing:
+        return
+
+    profile = AppProfile(**yaml.safe_load(app_path.read_text(encoding="utf-8")))
+    check("P20: seed 的 App 过上游校验——android / com.android.settings，app_id 归一化后不改写",
+          profile.platform == "android" and profile.android is not None
+          and profile.android.package_name == SEED_PACKAGE
+          and AppRegistry.normalize_app_id(profile.app_id) == SEED_APP_ID,
+          profile.model_dump(mode="json"))
+    check("P20: introduction.md 非空——App 详情页读它，缺了 `build_app_detail` 直接抛",
+          bool(intro_path.read_text(encoding="utf-8").strip()))
+
+    plan = RequirementPlan(**json.loads(plan_path.read_text(encoding="utf-8")))
+    check("P20: seed 的 plan 过上游校验——plan_id 写死、三行、app_id 与那颗 App 对得上",
+          plan.plan_id == SEED_PLAN_ID and plan.app_id == SEED_APP_ID
+          and tuple(case.case_id for case in plan.cases) == SEED_CASE_IDS,
+          [plan.plan_id, plan.app_id, [case.case_id for case in plan.cases]])
+    rejected: list[str] = []
+    for case in plan.cases:
+        try:
+            validate_case_for_runner(case)
+        except Exception as exc:  # noqa: BLE001
+            rejected.append(f"{case.case_id}: {exc}")
+    check("P20: 三行全过 runner 侧的用例校验（`validate_case_for_runner`，和 importer 同一道）",
+          not rejected, rejected)
+
+    requests, _ = requests_from_bytes((REPO / SEED_TABLE).read_bytes(), target_package=SEED_PACKAGE)
+    from_table = {
+        case["case_id"]: case
+        for case in raw_plan_from([item for item in requests if item.request_id in SEED_CASE_IDS], plan_id=SEED_PLAN_ID)["cases"]
+    }
+    drift = [
+        case.case_id for case in plan.cases
+        if case.case_id not in from_table
+        or case.title != from_table[case.case_id]["title"]
+        or case.procedure != from_table[case.case_id]["procedure"]
+        or case.expected != from_table[case.case_id]["expected"]
+    ]
+    check("P20: seed 的三行与 tables/settings.csv 同源未漂移（标题/步骤/预期逐字一致）",
+          not drift and len(from_table) == len(SEED_CASE_IDS), f"drift={drift}")
+
+
+def check_demo_seed_is_wired_into_bootstrap() -> None:
+    """P20 那半：只有 dev 那条链会拷这三份文件，发布链一条都不带。
+
+    接线坏了是静默的——setup 一路绿，起服务后界面里空的，操作者只会理解成"这改动没生效"。
+    `seed/` 在包根 `src` 外面，setuptools 打不进 wheel，所以发布产物天然不带，这一条也钉住。
+    """
+    body = source(DEV_BOOTSTRAP)
+    tree = ast.parse(body)
+    seed_fn = next(
+        (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_seed_pointcheck_demo"),
+        None,
+    )
+    main_fn = next((node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
+    wired = seed_fn is not None and main_fn is not None and any(
+        isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_seed_pointcheck_demo" for node in ast.walk(main_fn)
+    )
+    check("P20: bootstrap 的 main 调了那一步（不调就等于没有，setup 完界面里仍是空的）", wired)
+    seed_body = ast.get_source_segment(body, seed_fn) if seed_fn else ""
+    check("P20: 落点问上游那颗解析器（`munk.paths.assets_root`），不自推 profile 路径",
+          "from munk.paths import assets_root" in body and "assets_root()" in seed_body,
+          seed_body.splitlines()[:1])
+    check("P20: 已存在就跳过（幂等），且这一步没有开关",
+          "destination.exists()" in seed_body
+          and "--seed" not in body and "--skip-seed" not in body and "MUNK_SEED" not in body)
+    check("P20: 只拷文件，不发请求（那条建 App 的接口必定跑一次知识嵌入，模型不在就 422）",
+          "urllib" not in seed_body and "httpx" not in seed_body and "subprocess" not in seed_body)
+    for entry in ("scripts/assemble_standalone_runtime.py", "scripts/runtime_release/assembly.py"):
+        check(f"P20: 发布链的 {Path(entry).name} 不带这一步",
+              "_seed_pointcheck_demo" not in source(entry) and "pointcheck-runner/seed" not in source(entry))
+    package_pyproject = source("packages/agents/pointcheck-runner/pyproject.toml")
+    check("P20: `seed/` 在包根 `src` 外面，wheel 打不进去——发布产物因此天然不带这份数据",
+          'package-dir = {"" = "src"}' in package_pyproject and 'where = ["src"]' in package_pyproject)
+
+
 def check_package_index_mirror_order() -> None:
     """P19：装依赖与取件的"镜像先、官方兜"必须是能真兜的——次序写死，且失败要能被 catching 到。
 
@@ -1481,6 +1588,8 @@ def main() -> int:
     check_uv_is_the_only_resolver()
     check_package_index_mirror_order()
     check_release_delivery_switches()
+    check_demo_seed_data_is_valid()
+    check_demo_seed_is_wired_into_bootstrap()
     check_probe_dispatch()
     check_device_channel_is_the_upstream_handle()
     check_no_launcher_left()

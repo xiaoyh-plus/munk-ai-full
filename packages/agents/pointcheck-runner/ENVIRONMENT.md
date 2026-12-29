@@ -19,17 +19,18 @@ uv run --project . python scripts/bootstrap_standalone_dev.py
 它是一颗原生单文件二进制（`file` 出来是 Mach-O，不是脚本），installer 放 `~/.local/bin`，装完确认那个目录在 PATH 上；域名拿不动就从别的机器拷那颗二进制。
 上面三条与仓库根 `README.md` 的 Build Locally 块同源。
 
-跑起来之后它按这个顺序把环境做完（`scripts/bootstrap_standalone_dev.py:80-270`，只有带 P 的那几处是我们改的）：
+跑起来之后它按这个顺序把环境做完（`scripts/bootstrap_standalone_dev.py:84-295`，只有带 P 的那几处是我们改的）：
 
-1. **认平台、认 uv**（`:82-83`）——`ensure_uv_available()` 就是那句 `missing 'uv' executable` 的出处，平台不支持也在这里挡。
-2. **下 PBS 内嵌 Python**（`:90`）建 `dist/runtime-dev`，版本由 `config/build/runtime-version.json` 钉。
-3. **取知识 embed 模型**（`:122`）——选中的 workspace 里有 knowledge 包时；落包内 `resources/models/`（gitignore）。
-4. **下 bundled node，并用它自带的 npm 备好 pnpm**（`:148`，P13）——装进那颗 node 自己的 bin，`prefix` / `cache` / `registry` 全走命令行参数而不靠 npm 默认。提前到依赖之前是我们加的：上游问 pnpm 那句在 `prepare_recording_source_assets`（tag 的 `build_env_assets.py:255`），下 node 那句却在 `copy_recording_runtime_assets`（tag 的 `:336`）——按原样跑就是"先要 pnpm，后才有 node"。**交付形态（P17）里这一句走的是界面那条腿**：`recording` 与 `ios` 都关着，`:148` 那个 `if` 不成立，node 由 `prepare_ui_runtime_assets` → `ensure_bundled_pnpm` 下到 `dist/runtime-dev/sidecars/node`。
-5. **同步 Python 依赖**（`:167-174`）：`uv lock --check` → `uv export --locked` → `uv pip install --python <那颗 PBS>`。
-6. **editable 装上全部本地 munk 包**（`:177`）——含本包，runner entry point 就是这么被登记的；装 perception 那颗时顺带取 **`detect.onnx`**（`install_strategies.py:38/74` → `assembly_common.py:180` 的 `prepare-icon-model`）；再刷 review 知识、跑一次 `uv pip check`。
-7. **装 dev 测试工具进 runtime**（`:197`）。
-8. **取钉版 platform-tools**（`:198`）——落仓库根 `android-adb/<os>/platform-tools/`（设备列表读的就是这里），并另拷一份进 runtime 的 `sidecars/android-adb/`；然后**建页面**（`:205` 的录制腿关掉时走 `:221` 那条 UI 腿，见 P17），两个录屏 sidecar 在交付形态里不再建。
-9. **写启动器** `dist/runtime-dev/bin/munk`（`:270`）。
+1. **认平台、认 uv**（`:86-87`）——`ensure_uv_available()` 就是那句 `missing 'uv' executable` 的出处，平台不支持也在这里挡。
+2. **下 PBS 内嵌 Python**（`:94`）建 `dist/runtime-dev`，版本由 `config/build/runtime-version.json` 钉。
+3. **取知识 embed 模型**（`:126`）——选中的 workspace 里有 knowledge 包时；落包内 `resources/models/`（gitignore）。
+4. **下 bundled node，并用它自带的 npm 备好 pnpm**（`:151`，P13）——装进那颗 node 自己的 bin，`prefix` / `cache` / `registry` 全走命令行参数而不靠 npm 默认。提前到依赖之前是我们加的：上游问 pnpm 那句在 `prepare_recording_source_assets`（tag 的 `build_env_assets.py:255`），下 node 那句却在 `copy_recording_runtime_assets`（tag 的 `:336`）——按原样跑就是"先要 pnpm，后才有 node"。**交付形态（P17）里这一句走的是界面那条腿**：`recording` 与 `ios` 都关着，`:151` 那个 `if` 不成立，node 由 `prepare_ui_runtime_assets` → `ensure_bundled_pnpm` 下到 `dist/runtime-dev/sidecars/node`。
+5. **同步 Python 依赖**（`:172-179`）：`uv lock --check` → `uv export --locked` → `uv pip install --python <那颗 PBS>`。
+6. **editable 装上全部本地 munk 包**（`:181`）——含本包，runner entry point 就是这么被登记的；装 perception 那颗时顺带取 **`detect.onnx`**（`install_strategies.py:38/74` → `assembly_common.py:180` 的 `prepare-icon-model`）；再刷 review 知识、跑一次 `uv pip check`。
+7. **装 dev 测试工具进 runtime**（`:201`）。
+8. **取钉版 platform-tools**（`:202`）——落仓库根 `android-adb/<os>/platform-tools/`（设备列表读的就是这里），并另拷一份进 runtime 的 `sidecars/android-adb/`；然后**建页面**（`:209` 的录制腿关掉时走 `:225` 那条 UI 腿，见 P17），两个录屏 sidecar 在交付形态里不再建。
+9. **预置一颗 App 与一份三行 plan**（`:274`，P20）——把包内 `seed/` 那三份文件拷进 serve 用的那颗 assets root（macOS `~/Library/Application Support/MunkAI/assets/`），已存在就跳过。这一步只在 dev：发布链没有它，`seed/` 也进不了 wheel。
+10. **写启动器** `dist/runtime-dev/bin/munk`（`:275`）。
 
 **两颗解释器都在项目内**（uv 自己下的受管 CPython 建根 `.venv`，bootstrap 下的 PBS 由 `runtime-version.json` 钉），所以宿主机不必装 Python、也不用带 pip；
 这两个入口都不读系统那颗——上游文档里另有裸写 `python3 scripts/…` 的写法，本机 `/usr/bin/python3` 实测 import 期就挂（登记在 `LOCAL_PATCHES.md`），照抄那些行会撞在同一个地方。
@@ -59,7 +60,7 @@ local:
     optimize_case: false              # P2
 ```
 
-加模型通道那几行（base_url / model / api_key，属账号，不进仓也不进日志）。
+加模型通道那几行（base_url / model / api_key，属账号，不进仓也不进日志）。App 与一份三行 plan 不用手建——上面第 9 步（P20）已经预置进这颗 profile home。
 
 **别靠眼看核对**：起服务后开一次 `curl "http://127.0.0.1:16888/v1/pointcheck/readiness?fmt=text"`（Windows 上写 `curl.exe`——Windows PowerShell 5.1 里 `curl` 是 `Invoke-WebRequest` 的别名，那条 URL 的 `?` 会被它吃掉）。
 它长在 `src/pointcheck/readiness_api.py`，逐项调用上游运行期用的同一批 resolver，所以"自检绿"和"跑起来真生效"是同一件事；

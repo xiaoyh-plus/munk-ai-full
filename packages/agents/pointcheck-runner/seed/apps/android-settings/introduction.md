@@ -1,0 +1,1 @@
+Android 系统设置（com.android.settings）。setup 预置的点检演示 App，配套 plan「设置点检（演示）」。
